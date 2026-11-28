@@ -1,0 +1,3063 @@
+/* 考试系统 · 教师端前端 */
+let TOKEN = '';
+let PAGE = 'overview';
+let CUR_SESSION = 0;
+let CUR_PAPER = 0;
+let CUR_SESSION_PAPER = 0;
+let RV_REVIEWER_TEXT = 'xxx';
+let RV_REVIEWER_MEDIA = 0;
+let RV_GRADING = { autoGradeObjective: true, multiPartialScore: false };
+let RV_SHEET = null;
+let CUR_STUDENT = '';
+let EXAM = { paperId: 0, sessionId: 0, paperName: '', sessionName: '', paperStatus: '', sessionStatus: '', students: 0, submitted: 0 };
+let EXAM_PROMISE = null;
+let COMPOSE_EXPORT_STATE = { ready: false, submitted: 0, reviewed: 0, reason: '尚未读取考试数据' };
+
+/* 题型：主观作答题已拆为 名词解释 / 简答题 / 论述题 / 解答题 / 计算题 */
+const QTYPE_NAMES = {
+  single: '单项选择题', multi: '多项选择题', fill: '填空题', judge: '判断题',
+  term: '名词解释', short: '简答题', essay: '论述题', solution: '解答题', calc: '计算题', subjective: '解答题'
+};
+const MANUAL_TYPES = ['term', 'short', 'essay', 'solution', 'calc', 'subjective'];
+
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+
+/* 分数统一保留一位小数，四舍五入；整数不显示 .0 */
+function roundScore1(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + 1e-9) * 10) / 10;
+}
+function fmtScore(v) {
+  if (v === null || v === undefined || v === '') return '—';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  const r = roundScore1(n);
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
+/* ---------- 基础 ---------- */
+function toast(msg, ms = 2200) {
+  const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(t._t); t._t = setTimeout(() => t.classList.add('hidden'), ms);
+}
+function showModal(title, html, wide) {
+  $('#modal-title').textContent = title; $('#modal-body').innerHTML = html;
+  const box = $('#modal .modal');
+  if (box) box.style.width = wide ? 'min(920px,94vw)' : 'min(560px,90vw)';
+  $('#modal').classList.remove('hidden');
+}
+function closeModal() { $('#modal').classList.add('hidden'); }
+
+async function api(path, body, method = 'POST') {
+  const opt = { method, headers: { 'Content-Type': 'application/json; charset=utf-8' } };
+  if (TOKEN) opt.headers['X-Token'] = TOKEN;
+  if (body !== undefined && method !== 'GET') opt.body = JSON.stringify(body);
+  const res = await fetch(path, opt);
+  if (res.status === 401) { logout(); throw new Error('登录已过期'); }
+  const ct = res.headers.get('content-type') || '';
+  if (ct.indexOf('application/json') < 0) return res;
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.msg || '操作失败');
+  return data;
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/* ---------- 登录 ---------- */
+function showLogin() {
+  $('#app').classList.add('hidden');
+  $('#login').classList.remove('hidden');
+}
+function enterSystem(d) {
+  TOKEN = d.token;
+  $('#login').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  $('#avatar').textContent = (d.name || '管').slice(0, 1);
+  init();
+}
+async function checkAuthState() {
+  try {
+    const r = await fetch('/api/auth/status');
+    const d = await r.json();
+    $('#login-setup').classList.toggle('hidden', !d.needsSetup);
+    $('#login-normal').classList.toggle('hidden', !!d.needsSetup);
+    if (d.needsSetup) $('#lg-new-pwd').focus();
+    else $('#lg-pwd').focus();
+  } catch (e) {
+    $('#lg-msg').textContent = '无法读取登录状态，请确认服务端已启动';
+  }
+}
+function logout() {
+  TOKEN = '';
+  showLogin();
+  checkAuthState();
+}
+
+async function setupPassword() {
+  const btn = $('#lg-setup-btn'); btn.disabled = true; $('#lg-msg').textContent = '';
+  const pwd = $('#lg-new-pwd').value.trim();
+  const pwd2 = $('#lg-new-pwd2').value.trim();
+  try {
+    if (pwd.length < 6) throw new Error('密码至少 6 位');
+    if (pwd !== pwd2) throw new Error('两次输入的密码不一致');
+    const r = await fetch('/api/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ pwd }) });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.msg || '设置失败');
+    enterSystem(d);
+  } catch (e) { $('#lg-msg').textContent = e.message; }
+  finally { btn.disabled = false; }
+}
+
+async function doLogin() {
+  const btn = $('#lg-btn'); btn.disabled = true; $('#lg-msg').textContent = '';
+  try {
+    const pwd = $('#lg-pwd').value.trim();
+    if (!pwd) throw new Error('请输入密码');
+    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ pwd }) });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.msg || '登录失败');
+    enterSystem(d);
+  } catch (e) { $('#lg-msg').textContent = e.message; }
+  finally { btn.disabled = false; }
+}
+
+/* ---------- 导航 ---------- */
+function go(page) {
+  PAGE = page;
+  $$('.page').forEach(p => p.classList.add('hidden'));
+  $('#page-' + page).classList.remove('hidden');
+  $$('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.page === page));
+  const names = { overview: '概览', questions: '题库', students: '考生', compose: '试卷', sessions: '考试', review: '阅卷', scores: '成绩' };
+  $('#crumb').textContent = names[page];
+  if (page === 'overview') loadOverview();
+  if (page === 'questions') { loadFolders(); loadQuestions(); }
+  if (page === 'students') { loadClassPanel(); loadStudents(); }
+  if (page === 'compose') loadSinglePaper();
+  if (page === 'sessions') loadExamPanel();
+  if (page === 'review') loadReview();
+  if (page === 'scores') loadScores();
+}
+
+/* ---------- 概览 ---------- */
+function applyExam(d) {
+  const p = d.currentPaper || {};
+  const s = d.currentSession || {};
+  EXAM = {
+    paperId: Number(p.Id || 0),
+    sessionId: Number(s.Id || 0),
+    paperName: p.Name || '',
+    sessionName: s.Name || '',
+    paperStatus: p.Status || '',
+    sessionStatus: s.Status || '',
+    students: Number(d.currentStudents || 0),
+    submitted: Number(d.currentSubmitted || 0)
+  };
+  CUR_PAPER = EXAM.paperId;
+  CUR_SESSION = EXAM.sessionId;
+  CUR_SESSION_PAPER = EXAM.paperId;
+  return EXAM;
+}
+async function ensureExam() {
+  if (EXAM.sessionId && EXAM.paperId) return EXAM;
+  if (!EXAM_PROMISE) {
+    EXAM_PROMISE = api('/api/overview', undefined, 'GET').then(d => applyExam(d)).catch(e => { EXAM_PROMISE = null; throw e; });
+  }
+  return await EXAM_PROMISE;
+}
+function examSummaryHtml() {
+  if (!EXAM.sessionId || !EXAM.paperId) return '<div class="empty">尚未初始化考试数据</div>';
+  return `<div style="display:grid;grid-template-columns:140px 1fr;gap:10px 18px;align-items:baseline;padding:4px 2px">
+    <span class="hint">试卷</span><span><b>${esc(EXAM.paperName)}</b>　<span class="badge ${EXAM.paperStatus === 'published' ? 'ok' : 'warn'}">${EXAM.paperStatus === 'published' ? '已发布' : '草稿'}</span></span>
+    <span class="hint">考试</span><span><b>${esc(EXAM.sessionName)}</b>　${statusBadge(EXAM.sessionStatus)}</span>
+    <span class="hint">人数</span><span>${EXAM.students} 人，已交卷 ${EXAM.submitted} 人</span>
+  </div>`;
+}
+async function loadOverview() {
+  const d = await api('/api/overview', undefined, 'GET');
+  applyExam(d);
+  $('#server-info').textContent = d.serverIp + ':' + d.port;
+  $('#side-foot').innerHTML = '本机地址 ' + esc(d.serverIp) + ':' + d.port;
+  $('#stats').innerHTML = [
+    ['题库题目', d.questions], ['试卷', d.papers], ['考试人数', d.currentStudents], ['已交卷', d.currentSubmitted]
+  ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+  $('#exam-summary').innerHTML = examSummaryHtml();
+}
+function statusBadge(s) {
+  const map = { prep: ['未开始', 'warn'], scheduled: ['待开考', 'warn'], running: ['进行中', 'ok'], paused: ['已暂停', 'warn'], finished: ['已收卷', 'ok'], archived: ['已归档', 'ok'], cleared: ['已清场', 'ok'] };
+  const [t, c] = map[s] || [s, 'warn'];
+  return `<span class="badge ${c}">${t}</span>`;
+}
+
+/* ---------- 富文本：文字 + 原尺寸图片 ---------- */
+function mediaUrl(id) {
+  return `/api/media/${id}${TOKEN ? '?token=' + encodeURIComponent(TOKEN) : ''}`;
+}
+
+/** 空格实际宽度（用于图片缩进）：浏览器会把行尾空格“挂起”不显示，这里换算成左外边距 */
+let SPACE_W = null;
+function spaceWidths() {
+  if (SPACE_W) return SPACE_W;
+  const mk = txt => {
+    const s = document.createElement('span');
+    s.style.cssText = 'position:absolute;left:-9999px;top:0;white-space:pre;font-size:13px';
+    s.textContent = txt;
+    document.body.appendChild(s);
+    const w = s.getBoundingClientRect().width;
+    s.remove();
+    return w;
+  };
+  SPACE_W = { normal: mk(' '.repeat(40)) / 40, full: mk('\u3000'.repeat(20)) / 20 };
+  return SPACE_W;
+}
+
+/** 把 [[img:12]] 占位渲染成原尺寸图片（图片前输入的空格转成缩进） */
+function richHtml(text) {
+  const s = String(text == null ? '' : text);
+  let out = '', last = 0;
+  const re = /\[\[img:(\d+)\]\]/g;
+  let m;
+  while ((m = re.exec(s))) {
+    let pre = s.slice(last, m.index);
+    let indent = 0;
+    const trail = /[ \t\u3000]+$/.exec(pre);
+    if (trail) {
+      const w = spaceWidths();
+      for (const ch of trail[0]) indent += ch === '\u3000' ? w.full : (ch === '\t' ? w.normal * 4 : w.normal);
+      pre = pre.slice(0, pre.length - trail[0].length);
+    }
+    out += esc(pre).replace(/\n/g, '<br>');
+    out += `<img class="rich-img" style="margin-left:${Math.round(indent)}px" src="${mediaUrl(m[1])}" alt="题目图片">`;
+    last = m.index + m[0].length;
+  }
+  out += esc(s.slice(last)).replace(/\n/g, '<br>');
+  return `<span class="rich-text">${out}</span>`;
+}
+
+function answerImageUrl(im) {
+  if (!im) return '';
+  const id = im.id != null ? im.id : im.Id;
+  if (id) return mediaUrl(id);
+  const rel = im.RelPath || im.relPath || im.path || '';
+  if (!rel) return '';
+  return `/api/file?path=${encodeURIComponent(rel)}&token=${encodeURIComponent(TOKEN)}`;
+}
+
+function answerImageUrls(it) {
+  const ans = (it && it.answer) || {};
+  const urls = [];
+  const re = /\[\[img:(\d+)\]\]/g;
+  let m;
+  while ((m = re.exec(String(ans.text || '')))) urls.push(mediaUrl(m[1]));
+  (ans.images || []).forEach(im => {
+    const url = answerImageUrl(im);
+    if (url) urls.push(url);
+  });
+  return urls;
+}
+
+function answerThumbButton(qid, url, index) {
+  return `<button type="button" class="answer-thumb-btn" onclick="openAnswerImages(${qid},${index})" title="查看第 ${index + 1} 张原图">
+    <img class="answer-thumb" src="${esc(url)}" alt="作答图片 ${index + 1}" loading="lazy">
+  </button>`;
+}
+
+function renderAnswerHtml(it) {
+  const ans = (it && it.answer) || {};
+  const text = String(ans.text || '');
+  const urls = answerImageUrls(it);
+  const re = /\[\[img:(\d+)\]\]/g;
+  let html = '', last = 0, inlineCount = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    html += esc(text.slice(last, m.index)).replace(/\n/g, '<br>');
+    if (urls[inlineCount]) html += answerThumbButton(it.questionId, urls[inlineCount], inlineCount);
+    inlineCount++;
+    last = m.index + m[0].length;
+  }
+  html += esc(text.slice(last)).replace(/\n/g, '<br>');
+
+  const thumbs = [];
+  let attachmentIndex = inlineCount;
+  (ans.images || []).forEach(im => {
+    const url = answerImageUrl(im);
+    if (url) {
+      thumbs.push(answerThumbButton(it.questionId, url, attachmentIndex));
+      attachmentIndex++;
+    }
+  });
+  if (thumbs.length) html += `<div class="answer-thumbs">${thumbs.join('')}</div>`;
+  if (urls.length) html += `<span class="hint answer-thumb-tip">共 ${urls.length} 张图片，点击缩略图查看原图</span>`;
+  return html;
+}
+
+function buildAnswerGalleryHtml(urls, start) {
+  const json = JSON.stringify(urls).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const index = Math.max(0, Math.min(urls.length - 1, Number(start) || 0));
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>查看作答图片</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:#111;color:#eee;font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif}
+.bar{height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;background:#1b1b1b;font-size:13px}
+.bar .tip{color:#9ca3af}
+.stage{height:calc(100vh - 44px);overflow:auto;display:flex;align-items:center;justify-content:center;padding:12px 12px 76px}
+.stage img{display:block;width:auto;height:auto;max-width:100%;max-height:calc(100vh - 132px);object-fit:contain}
+.nav{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:10px;align-items:center;padding:8px 12px;background:rgba(28,28,28,.92);border:1px solid #333;border-radius:10px}
+.nav button{padding:8px 16px;border:0;border-radius:8px;background:#2f6fed;color:#fff;font-size:14px;cursor:pointer}
+.nav button:hover{background:#3b7cff}
+.nav button:disabled{opacity:.35;cursor:not-allowed}
+.nav button.close{background:#444}
+.nav button.close:hover{background:#555}
+</style></head><body>
+<div class="bar"><span id="counter"></span><span class="tip">← → 切换，Esc 关闭</span></div>
+<div class="stage"><img id="img" alt="作答图片"></div>
+<div class="nav">
+  <button id="prev">上一张</button>
+  <button id="next">下一张</button>
+  <button id="close" class="close">关闭</button>
+</div>
+<script>
+var imgs = ${json};
+var idx = ${index};
+var img = document.getElementById('img');
+var counter = document.getElementById('counter');
+var prev = document.getElementById('prev');
+var next = document.getElementById('next');
+function render() {
+  img.src = imgs[idx];
+  img.alt = '作答图片 ' + (idx + 1);
+  counter.textContent = '第 ' + (idx + 1) + ' / ' + imgs.length + ' 张';
+  prev.disabled = idx <= 0;
+  next.disabled = idx >= imgs.length - 1;
+  document.title = '作答图片 ' + (idx + 1) + ' / ' + imgs.length;
+}
+prev.onclick = function () { if (idx > 0) { idx--; render(); } };
+next.onclick = function () { if (idx < imgs.length - 1) { idx++; render(); } };
+document.getElementById('close').onclick = function () { window.close(); };
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'ArrowLeft') { if (idx > 0) { idx--; render(); } }
+  if (e.key === 'ArrowRight') { if (idx < imgs.length - 1) { idx++; render(); } }
+  if (e.key === 'Escape') window.close();
+});
+render();
+</script>
+</body></html>`;
+}
+
+function openAnswerImages(qid, index) {
+  const it = (RV_SHEET && RV_SHEET.items || []).find(x => x.questionId === Number(qid));
+  const urls = answerImageUrls(it);
+  if (!urls.length) { toast('该题没有可查看的图片'); return; }
+  const start = Math.max(0, Math.min(urls.length - 1, Number(index) || 0));
+  const win = window.open('', '_blank', 'popup=yes,width=1100,height=850,resizable=yes,scrollbars=yes');
+  if (!win) { toast('浏览器阻止了弹出窗口，请允许本站弹出窗口后重试', 5000); return; }
+  win.document.open();
+  win.document.write(buildAnswerGalleryHtml(urls, start));
+  win.document.close();
+  win.focus();
+}
+
+function uploadImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = async () => {
+      try {
+        const ext = (file.name || '').split('.').pop() || 'png';
+        const d = await api('/api/media/upload', { name: file.name || 'paste.png', ext, base64: r.result });
+        resolve(d.id);
+      } catch (e) { reject(e); }
+    };
+    r.onerror = () => reject(new Error('读取图片失败'));
+    r.readAsDataURL(file);
+  });
+}
+
+function insertAtCursor(el, text) {
+  const start = el.selectionStart == null ? el.value.length : el.selectionStart;
+  const end = el.selectionEnd == null ? start : el.selectionEnd;
+  el.value = el.value.slice(0, start) + text + el.value.slice(end);
+  el.selectionStart = el.selectionEnd = start + text.length;
+  el.dispatchEvent(new Event('input'));
+}
+
+/** 绑定：粘贴图片 → 上传 → 插入占位；并维护预览区 */
+function setupRichField(el, preview) {
+  if (!el) return;
+  if (typeof el === 'string') el = $(el);
+  if (!el) return;
+  if (typeof preview === 'string') preview = $(preview);
+  if (!el._richBound) {
+    el._richBound = true;
+    el.addEventListener('paste', async ev => {
+      const cd = ev.clipboardData || window.clipboardData;
+      const items = cd ? (cd.items || []) : [];
+      let file = null;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.kind === 'file' && /^image\//.test(it.type)) { file = it.getAsFile(); break; }
+      }
+      if (!file) return;
+      ev.preventDefault();
+      toast('图片上传中…');
+      try {
+        const id = await uploadImageFile(file);
+        insertAtCursor(el, `[[img:${id}]]`);
+        toast('图片已插入');
+      } catch (e) { toast('图片上传失败：' + e.message, 3500); }
+    });
+  }
+  const upd = () => {
+    if (!preview) return;
+    preview.innerHTML = el.value.trim() ? richHtml(el.value) : '<span class="hint">可粘贴截图</span>';
+  };
+  el.oninput = upd;
+  upd();
+}
+
+let IMG_TARGET = null;
+function pickImageFor(sel) {
+  IMG_TARGET = typeof sel === 'string' ? $(sel) : sel;
+  if (!IMG_TARGET) return;
+  const inp = $('#img-file');
+  if (!inp) { toast('页面缺少图片选择控件'); return; }
+  inp.value = '';
+  inp.click();
+}
+async function onImgFilePicked(e) {
+  const f = e.target.files && e.target.files[0];
+  if (!f || !IMG_TARGET) return;
+  toast('图片上传中…');
+  try {
+    const id = await uploadImageFile(f);
+    insertAtCursor(IMG_TARGET, `[[img:${id}]]`);
+    toast('图片已插入');
+  } catch (err) { toast('图片上传失败：' + err.message, 3500); }
+}
+
+/* ---------- 题库：目录树 + 题目列表 ---------- */
+let Q_TYPE = '';
+let Q_FOLDER = -2;        // -2=全部，-1=根目录，>0=指定文件夹
+let Q_SORT = 'default';
+let Q_KEYWORD = '';
+let Q_TRASH = false;
+let Q_SELECTED = new Set();
+let Q_MAP = {};
+let FOLDERS = [];
+
+function folderPathOf(id, list = FOLDERS) {
+  const parts = [];
+  let cur = Number(id), guard = 0;
+  while (cur > 0 && guard++ < 30) {
+    const f = list.find(x => x.id === cur);
+    if (!f) break;
+    parts.unshift(f.name);
+    cur = f.parentId ? Number(f.parentId) : 0;
+  }
+  return parts.join(' / ') || '根目录';
+}
+
+async function loadFolders() {
+  try {
+    const d = await api('/api/folder/list', undefined, 'GET');
+    FOLDERS = d.list || [];
+    FOLDER_TOTAL = d.total || 0;
+    FOLDER_ROOT_COUNT = d.rootCount || 0;
+  } catch (e) { FOLDERS = []; }
+  renderFolderTree();
+}
+let FOLDER_TOTAL = 0, FOLDER_ROOT_COUNT = 0;
+
+let FOLDER_OPEN = {};
+
+function renderFolderTree() {
+  const childrenOf = pid => FOLDERS.filter(f => (f.parentId ? Number(f.parentId) : 0) === pid);
+  const node = (f, depth) => {
+    const kids = childrenOf(f.id);
+    const open = FOLDER_OPEN[f.id] !== false;
+    const row = `<div class="tree-row ${String(Q_FOLDER) === String(f.id) ? 'active' : ''}" style="padding-left:${10 + depth * 16}px" onclick="pickFolder(${f.id})">
+        <span class="tree-caret" onclick="event.stopPropagation();toggleFolder(${f.id})">${kids.length ? (open ? '▾' : '▸') : '·'}</span>
+        <span class="tree-name" title="${esc(folderPathOf(f.id))}">${esc(f.name)}</span>
+        <span class="tree-count">${f.count || 0}</span>
+        <span class="tree-acts">
+          <button onclick="event.stopPropagation();renameFolder(${f.id})">改名</button>
+          <button class="danger" onclick="event.stopPropagation();deleteFolder(${f.id})">删除</button>
+        </span></div>`;
+    return row + (open ? kids.map(k => node(k, depth + 1)).join('') : '');
+  };
+  const top = `<div class="tree-row ${String(Q_FOLDER) === '-2' ? 'active' : ''}" style="padding-left:10px" onclick="pickFolder(-2)">
+      <span class="tree-caret">≡</span><span class="tree-name">全部题目</span><span class="tree-count">${FOLDER_TOTAL}</span></div>
+    <div class="tree-row ${String(Q_FOLDER) === '-1' ? 'active' : ''}" style="padding-left:10px" onclick="pickFolder(-1)">
+      <span class="tree-caret">·</span><span class="tree-name">根目录（未归档）</span><span class="tree-count">${FOLDER_ROOT_COUNT}</span></div>`;
+  $('#folder-tree').innerHTML = top + childrenOf(0).map(f => node(f, 0)).join('');
+}
+
+function toggleFolder(id) {
+  FOLDER_OPEN[id] = FOLDER_OPEN[id] === false;
+  renderFolderTree();
+}
+
+function sortFolders(list) {
+  const out = [];
+  const walk = pid => {
+    list.filter(f => (f.parentId ? Number(f.parentId) : 0) === pid)
+      .forEach(f => { out.push(f); walk(f.id); });
+  };
+  walk(0);
+  return out;
+}
+
+function pickFolder(v) { Q_FOLDER = v; Q_SELECTED.clear(); renderFolderTree(); loadQuestions(); }
+let Q_FOLDER_BACK = -2;
+/** 回收站只有一个：进入时看全部已删除题目和文件夹，返回时回到原来的目录 */
+function toggleQTrash() {
+  if (!Q_TRASH) { Q_FOLDER_BACK = Q_FOLDER; Q_FOLDER = -2; }
+  else { Q_FOLDER = Q_FOLDER_BACK; }
+  Q_TRASH = !Q_TRASH; Q_SELECTED.clear(); loadQuestions();
+}
+
+/** 正常题库 / 回收站两套工具栏：恢复、彻底删除只在回收站出现 */
+function syncQuestionToolbar() {
+  const trash = Q_TRASH;
+  const normal = $('#bulk-q-normal'), restore = $('#bulk-q-trash');
+  if (normal) normal.classList.toggle('hidden', trash);
+  if (restore) restore.classList.toggle('hidden', !trash);
+  const box = $('#trash-folders');
+  if (box) box.classList.toggle('hidden', !trash);
+  const panel = $('#q-folder-panel');
+  if (panel) panel.classList.toggle('hidden', trash);
+  const layout = $('#page-questions .stu-layout');
+  if (layout) layout.classList.toggle('trash-mode', trash);
+  const chip = $('#chip-q-trash');
+  if (chip) {
+    chip.textContent = trash ? '返回题库' : '回收站';
+    chip.classList.toggle('active', trash);
+  }
+  ['#btn-import-q', '#btn-template', '#btn-new-q'].forEach(sel => {
+    const el = $(sel); if (el) el.classList.toggle('hidden', trash);
+  });
+}
+
+let Q_TOTAL = 0;
+
+const QTYPE_ORDER = ['single', 'multi', 'fill', 'judge', 'term', 'short', 'essay', 'solution', 'calc'];
+
+/** 题库列表只展示题干开头，图片占位压缩成 [图片] */
+function stemPreview(text, max = 70) {
+  const plain = String(text == null ? '' : text)
+    .replace(/\[\[img:\d+\]\]/g, ' [图片] ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!plain) return '（无题干文字）';
+  return plain.length > max ? plain.slice(0, max) + '…' : plain;
+}
+
+function qTypeRank(q) {
+  const i = QTYPE_ORDER.indexOf(q.QType);
+  return i < 0 ? QTYPE_ORDER.length : i;
+}
+
+function sortQuestions(list) {
+  const out = (list || []).slice();
+  const use = q => Number(q.UseCount || 0);
+  if (Q_SORT === 'type_asc' || Q_SORT === 'type_desc') {
+    const dir = Q_SORT === 'type_desc' ? -1 : 1;
+    out.sort((a, b) => dir * (qTypeRank(a) - qTypeRank(b)) || use(b) - use(a) || b.Id - a.Id);
+  } else if (Q_SORT === 'use_desc' || Q_SORT === 'use_asc') {
+    const dir = Q_SORT === 'use_desc' ? -1 : 1;
+    out.sort((a, b) => dir * (use(a) - use(b)) || qTypeRank(a) - qTypeRank(b) || b.Id - a.Id);
+  }
+  return out;
+}
+
+function setQuestionSort(v) { Q_SORT = v; loadQuestions(); }
+
+function doQuestionSearch() {
+  Q_KEYWORD = ($('#q-keyword')?.value || '').trim();
+  Q_SELECTED.clear();
+  loadQuestions();
+}
+
+async function loadQuestions(type = Q_TYPE) {
+  Q_TYPE = type;
+  syncQuestionToolbar();
+  const qs = [`folderId=${Q_FOLDER}`, `deleted=${Q_TRASH ? 1 : 0}`];
+  if (Q_TYPE) qs.push('type=' + encodeURIComponent(Q_TYPE));
+  if (Q_KEYWORD) qs.push('keyword=' + encodeURIComponent(Q_KEYWORD));
+  const d = await api('/api/q/list?' + qs.join('&'), undefined, 'GET');
+  Q_TOTAL = d.total || 0;
+  $('#q-title').textContent = Q_TRASH ? '回收站'
+    : (Q_FOLDER === -2 ? '全部题目' : (Q_FOLDER === -1 ? '根目录题目' : folderPathOf(Q_FOLDER)));
+  $('#q-count').textContent = `共 ${Q_TOTAL} 题`;
+  if (Q_TRASH) loadTrashFolders();
+  $('#q-selected').textContent = '未选择题目';
+  Q_SELECTED.clear();
+  const allChk = $('#q-all'); if (allChk) allChk.checked = false;
+
+  Q_MAP = {};
+  const rows = sortQuestions(d.list || []).map(q => {
+    Q_MAP[q.Id] = q;
+    const ops = q.Status === 'deleted'
+      ? `<button class="btn mini" onclick="restoreQuestions([${q.Id}])">恢复</button>
+         <button class="btn mini danger" onclick="purgeQuestions([${q.Id}])">彻底删除</button>`
+      : `<button class="btn mini" onclick="editQuestion(${q.Id})">编辑</button>
+         <button class="btn mini danger" onclick="deleteQuestions([${q.Id}])">删除</button>`;
+    const preview = stemPreview(q.Stem);
+    return `<tr>
+      <td><input type="checkbox" class="q-chk" data-id="${q.Id}"></td>
+      <td>${q.Id}</td>
+      <td><span class="tag">${esc(q.DisplayName || QTYPE_NAMES[q.QType] || q.QType)}</span></td>
+      <td>${esc(q.FolderName || '未归档')}</td>
+      <td class="wrap q-stem-cell" title="${esc(stemPreview(q.Stem, 200))}">${esc(preview)}</td>
+      <td>${q.UseCount || 0}</td>
+      <td style="width:150px">${ops}</td></tr>`;
+  }).join('');
+
+  $('#q-list').innerHTML = rows
+    ? `<table><thead><tr><th style="width:34px"></th><th>编号</th><th>题型</th><th>文件夹</th><th>题干摘要</th><th>使用次数</th><th style="width:150px"></th></tr></thead><tbody>${rows}</tbody></table>`
+    : (Q_TRASH ? '<div class="empty">回收站里没有题目</div>' : '<div class="empty">暂无题目</div>');
+
+  $('#q-list').querySelectorAll('.q-chk').forEach(chk => {
+    chk.onchange = () => {
+      const id = Number(chk.dataset.id);
+      if (chk.checked) Q_SELECTED.add(id); else Q_SELECTED.delete(id);
+      $('#q-selected').textContent = Q_SELECTED.size ? `已选 ${Q_SELECTED.size} 题` : '未选择题目';
+    };
+  });
+}
+
+function answerText(q) {
+  const a = q.answer || {};
+  if (a.keys) return a.keys.join('、');
+  if (a.blanks) return a.blanks.map(b => Array.isArray(b) ? b.join('###') : b).join('；');
+  if (a.reference) return a.reference;
+  return '';
+}
+
+function selectedQIds(fallback) {
+  const ids = Array.from(Q_SELECTED);
+  if (ids.length) return ids;
+  if (!fallback) return [];
+  // 行内按钮传的是 [id]，批量传的是 [id1,id2]，统一摊平成 id 数组
+  return (Array.isArray(fallback) ? fallback : [fallback]).map(Number).filter(Boolean);
+}
+
+async function deleteQuestions(one) {
+  const ids = selectedQIds(one);
+  if (!ids.length) { toast('请先勾选题目'); return; }
+  if (!confirm(`将 ${ids.length} 道题移入回收站？`)) return;
+  await api('/api/q/delete', { ids });
+  toast('已移入回收站'); Q_SELECTED.clear(); loadFolders(); loadQuestions();
+}
+
+async function restoreQuestions(one) {
+  const ids = selectedQIds(one);
+  if (!ids.length) { toast('请先勾选题目'); return; }
+  await api('/api/q/restore', { ids });
+  toast('已恢复'); Q_SELECTED.clear(); loadFolders(); loadQuestions();
+}
+
+async function purgeQuestions(one) {
+  const ids = selectedQIds(one);
+  if (!ids.length) { toast('请先勾选题目'); return; }
+  if (!confirm(`彻底删除 ${ids.length} 道题？删除后无法恢复。`)) return;
+  try {
+    await api('/api/q/purge', { ids });
+    toast('已彻底删除'); Q_SELECTED.clear(); loadFolders(); loadQuestions();
+  } catch (e) { toast(e.message, 4000); }
+}
+
+function folderOptionsHtml(selected) {
+  const list = sortFolders(FOLDERS);
+  return `<option value="0"${selected ? '' : ' selected'}>根目录</option>` +
+    list.map(f => `<option value="${f.id}"${Number(selected) === f.id ? ' selected' : ''}>${esc(folderPathOf(f.id))}</option>`).join('');
+}
+
+let MOVETARGET = 0;
+
+function moveQuestions() {
+  const ids = selectedQIds();
+  if (!ids.length) { toast('请先勾选题目'); return; }
+  MOVETARGET = Q_FOLDER > 0 ? Q_FOLDER : 0;
+  showModal('移动题目', `<div class="hint">共 ${ids.length} 道题，选择目标文件夹。</div>
+    <div class="move-tree" id="move-tree"></div>
+    <div class="btn-row"><button class="btn primary" onclick="doMoveQuestions()">确定移动</button></div>`);
+  renderMoveTree();
+}
+
+function renderMoveTree() {
+  const childrenOf = pid => FOLDERS.filter(f => (f.parentId ? Number(f.parentId) : 0) === pid);
+  const node = (f, depth) => {
+    const kids = childrenOf(f.id);
+    const open = FOLDER_OPEN[f.id] !== false;
+    const row = `<div class="tree-row ${MOVETARGET === f.id ? 'active' : ''}" style="padding-left:${10 + depth * 16}px" onclick="pickMoveTarget(${f.id})">
+        <span class="tree-caret" onclick="event.stopPropagation();toggleFolder(${f.id});renderMoveTree()">${kids.length ? (open ? '▾' : '▸') : '·'}</span>
+        <span class="tree-name">${esc(f.name)}</span><span class="tree-count">${f.count || 0} 题</span></div>`;
+    return row + (open ? kids.map(k => node(k, depth + 1)).join('') : '');
+  };
+  const root = `<div class="tree-row ${MOVETARGET === 0 ? 'active' : ''}" style="padding-left:10px" onclick="pickMoveTarget(0)">
+      <span class="tree-caret">·</span><span class="tree-name">根目录（不放入任何文件夹）</span></div>`;
+  const el = $('#move-tree');
+  if (el) el.innerHTML = root + childrenOf(0).map(f => node(f, 0)).join('');
+}
+
+function pickMoveTarget(id) { MOVETARGET = id; renderMoveTree(); }
+
+async function doMoveQuestions() {
+  const ids = Array.from(Q_SELECTED);
+  await api('/api/q/move', { ids, folderId: MOVETARGET });
+  closeModal(); toast('已移动'); Q_SELECTED.clear(); loadFolders(); loadQuestions();
+}
+
+/* ---------- 文件夹操作 ---------- */
+function newFolderForm(parentId) {
+  const pid = parentId || (Q_FOLDER > 0 ? Q_FOLDER : 0);
+  showModal('新建文件夹', `<div class="field"><label>文件夹名称</label><input id="fld-name" placeholder="如 第一章 选择题"></div>
+    <div class="field" style="margin-top:12px"><label>上级文件夹</label>
+      <select id="fld-parent">${folderOptionsHtml(pid)}</select></div>
+    <div class="btn-row"><button class="btn primary" onclick="saveFolder()">创建</button></div>`);
+}
+async function saveFolder() {
+  const name = $('#fld-name').value.trim();
+  if (!name) { toast('文件夹名称不能为空'); return; }
+  try {
+    await api('/api/folder/create', { name, parentId: Number($('#fld-parent').value || 0) });
+    closeModal(); toast('文件夹已创建'); loadFolders();
+  } catch (e) { toast(e.message); }
+}
+function renameFolder(id) {
+  const f = FOLDERS.find(x => x.id === id);
+  showModal('重命名文件夹', `<div class="field"><label>新名称</label><input id="fld-name" value="${esc(f ? f.name : '')}"></div>
+    <div class="btn-row"><button class="btn primary" onclick="saveRenameFolder(${id})">保存</button></div>`);
+}
+async function saveRenameFolder(id) {
+  const name = $('#fld-name').value.trim();
+  if (!name) { toast('名称不能为空'); return; }
+  try {
+    await api('/api/folder/rename', { id, name });
+    closeModal(); toast('目录已重命名');
+    await loadFolders(); await loadQuestions();   // 目录名、面包屑、列表里的文件夹列同步刷新
+  }
+  catch (e) { toast(e.message); }
+}
+async function deleteFolder(id) {
+  if (!confirm('把该文件夹移入回收站？文件夹需为空。')) return;
+  try {
+    await api('/api/folder/delete', { id });
+    if (String(Q_FOLDER) === String(id)) Q_FOLDER = -2;
+    toast('文件夹已移入回收站'); loadFolders(); loadQuestions();
+  } catch (e) { toast(e.message); }
+}
+
+/* ---------- 回收站：文件夹 ---------- */
+async function loadTrashFolders() {
+  const box = $('#trash-folder-list');
+  if (!box) return;
+  try {
+    const d = await api('/api/folder/list?deleted=1', undefined, 'GET');
+    const list = d.list || [];
+    $('#q-count').textContent = `共 ${Q_TOTAL} 题 · ${list.length} 个文件夹`;
+    if (!list.length) { box.innerHTML = '<div class="hint">回收站里没有文件夹</div>'; return; }
+    box.innerHTML = list.map(f => {
+      const path = String(f.path || f.name || '').split('/').filter(Boolean).join(' / ');
+      return `<div class="trash-folder-row">
+        <span class="path">📁 ${esc(path)}</span>
+        <span class="hint">${esc(f.deletedAt || '')}</span>
+        <button class="btn mini" onclick="restoreFolder(${f.id})">恢复</button>
+        <button class="btn mini danger" onclick="purgeFolder(${f.id})">彻底删除</button>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    box.innerHTML = `<div class="hint">文件夹回收站读取失败：${esc(e.message)}</div>`;
+  }
+}
+
+async function restoreFolder(id) {
+  try {
+    await api('/api/folder/restore', { id });
+    toast('文件夹已恢复');
+    await loadFolders(); await loadQuestions();
+  } catch (e) { toast(e.message, 3500); }
+}
+
+async function purgeFolder(id) {
+  if (!confirm('彻底删除该文件夹？不可恢复，需先清空子文件夹和题目。')) return;
+  try {
+    await api('/api/folder/purge', { id });
+    toast('文件夹已彻底删除');
+    await loadFolders(); await loadQuestions();
+  } catch (e) { toast(e.message, 4000); }
+}
+
+/* ---------- 题目编辑 ---------- */
+function editQuestion(id) {
+  const q = Q_MAP[id];
+  if (!q) return;
+  openQuestionForm(q);
+}
+
+
+/* ---------- 班级与考生名册 ---------- */
+let CLASS_DATA = { active: [], archived: [], deleted: [], unassignedActive: 0, unassignedDeleted: 0 };
+let CUR_CLASS = 'all';
+let STU_TRASH = false;
+let STU_SELECTED = new Set();
+let IMPORT_CLASS_ID = 0;
+
+function classIdOf(v) { return v === 'all' ? -2 : (v === 'unassigned' ? -1 : Number(v)); }
+function classNameOf(id) {
+  if (!id) return '未分班';
+  const all = [...CLASS_DATA.active, ...CLASS_DATA.archived, ...CLASS_DATA.deleted];
+  const c = all.find(x => x.Id === id);
+  return c ? c.Name : '未分班';
+}
+
+async function loadClassPanel() {
+  const d = await api('/api/class/list', undefined, 'GET');
+  CLASS_DATA = {
+    active: d.active || [], archived: d.archived || [], deleted: d.deleted || [],
+    unassignedActive: d.unassignedActive || 0, unassignedDeleted: d.unassignedDeleted || 0
+  };
+  renderClassPanel();
+}
+
+function renderClassPanel() {
+  const totalActive = CLASS_DATA.active.reduce((n, c) => n + (c.ActiveCount || 0), 0) + CLASS_DATA.unassignedActive;
+  const item = (cls, kind) => {
+    const badge = kind === 'archived' ? '<span class="badge warn">已归档</span>'
+      : kind === 'deleted' ? '<span class="badge danger">已删除</span>' : '';
+    const acts = kind === 'active'
+      ? `<button class="mini-link" onclick="event.stopPropagation();renameClass(${cls.Id})">改名</button>
+         <button class="mini-link" onclick="event.stopPropagation();archiveClass(${cls.Id})">归档</button>
+         <button class="mini-link danger" onclick="event.stopPropagation();deleteClass(${cls.Id})">删除</button>`
+      : kind === 'archived'
+        ? `<button class="mini-link" onclick="event.stopPropagation();restoreClass(${cls.Id})">恢复</button>
+           <button class="mini-link danger" onclick="event.stopPropagation();deleteClass(${cls.Id})">删除</button>`
+        : `<button class="mini-link" onclick="event.stopPropagation();restoreClass(${cls.Id})">恢复</button>
+           <button class="mini-link danger" onclick="event.stopPropagation();purgeClass(${cls.Id})">彻底清空</button>`;
+    return `<div class="class-item ${String(CUR_CLASS) === String(cls.Id) ? 'active' : ''}" onclick="pickClass('${cls.Id}')">
+      <div class="ci-top"><span class="ci-name">${esc(cls.Name)}</span>${badge}<span class="ci-num">${cls.ActiveCount || 0} 人</span></div>
+      <div class="ci-acts">${acts}</div></div>`;
+  };
+  $('#class-list').innerHTML =
+    `<div class="class-item ${CUR_CLASS === 'all' ? 'active' : ''}" onclick="pickClass('all')">
+       <div class="ci-top"><span class="ci-name">全部考生</span><span class="ci-num">${totalActive} 人</span></div></div>
+     <div class="class-item ${CUR_CLASS === 'unassigned' ? 'active' : ''}" onclick="pickClass('unassigned')">
+       <div class="ci-top"><span class="ci-name">未分班</span><span class="ci-num">${CLASS_DATA.unassignedActive} 人</span></div></div>`
+    + CLASS_DATA.active.map(c => item(c, 'active')).join('')
+    + CLASS_DATA.archived.map(c => item(c, 'archived')).join('')
+    + CLASS_DATA.deleted.map(c => item(c, 'deleted')).join('');
+}
+
+function pickClass(v) { CUR_CLASS = v; STU_SELECTED.clear(); renderClassPanel(); loadStudents(); }
+
+/** 在册 / 回收站两套工具栏：恢复、彻底删除只在回收站出现 */
+function syncStudentToolbar() {
+  const trash = STU_TRASH;
+  const normal = $('#bulk-stu-normal'), restore = $('#bulk-stu-trash');
+  if (normal) normal.classList.toggle('hidden', trash);
+  if (restore) restore.classList.toggle('hidden', !trash);
+  ['#btn-import-stu', '#btn-stu-template'].forEach(sel => {
+    const el = $(sel); if (el) el.classList.toggle('hidden', trash);
+  });
+}
+
+async function loadStudents() {
+  syncStudentToolbar();
+  const d = await api(`/api/student/list?classId=${classIdOf(CUR_CLASS)}&deleted=${STU_TRASH ? 1 : 0}`, undefined, 'GET');
+  const title = CUR_CLASS === 'all' ? '全部考生' : (CUR_CLASS === 'unassigned' ? '未分班考生' : classNameOf(Number(CUR_CLASS)));
+  $('#stu-title').textContent = title + (STU_TRASH ? '（回收站）' : '');
+  $('#stu-count').textContent = `共 ${d.total} 人`;
+  $('#stu-selected').textContent = '未选择考生';
+
+  const rows = (d.list || []).map(s => `<tr>
+    <td><input type="checkbox" class="stu-chk" data-id="${s.Id}"></td>
+    <td>${esc(s.Code)}</td><td>${esc(s.Name)}</td><td>${esc(s.Major || '—')}</td>
+    <td>${esc(s.SysClass || '未分班')}</td><td class="hint">${esc(s.ClassName || '—')}</td>
+    <td>${esc(s.Pwd)}</td>
+    <td>${s.Status === 'deleted' ? '<span class="badge danger">已删除</span>' : '<span class="badge ok">在册</span>'}</td>
+    <td>${s.Status === 'deleted'
+      ? `<button class="btn mini" onclick="restoreStudent([${s.Id}])">恢复</button>
+         <button class="btn mini danger" onclick="purgeStudent([${s.Id}])">彻底删除</button>`
+      : `<button class="btn mini" onclick="editStudent(${s.Id})">编辑</button>
+         <button class="btn mini danger" onclick="delStudent([${s.Id}])">删除</button>`}</td></tr>`).join('');
+
+  $('#stu-list').innerHTML = rows
+    ? `<table><thead><tr><th style="width:34px"></th><th>学号</th><th>姓名</th><th>专业</th><th>系统班级</th><th>原表班级</th><th>密码</th><th>状态</th><th style="width:150px"></th></tr></thead><tbody>${rows}</tbody></table>`
+    : (STU_TRASH ? '<div class="empty">回收站里没有考生</div>'
+      : '<div class="empty">暂无考生</div>');
+
+  STU_SELECTED.clear();
+  $('#stu-all').checked = false;
+  $('#stu-list').querySelectorAll('.stu-chk').forEach(chk => {
+    chk.onchange = () => {
+      const id = Number(chk.dataset.id);
+      if (chk.checked) STU_SELECTED.add(id); else STU_SELECTED.delete(id);
+      $('#stu-selected').textContent = STU_SELECTED.size ? `已选 ${STU_SELECTED.size} 人` : '未选择考生';
+    };
+  });
+}
+
+/* ---------- 班级操作 ---------- */
+function newClassForm() {
+  showModal('新建班级', `<div class="field"><label>班级名称</label><input id="cls-name" placeholder="如 高一(2)班"></div>
+    <div class="field" style="margin-top:12px"><label>备注（选填）</label><input id="cls-note" placeholder="如 2026 级计算机专业"></div>
+    <div style="text-align:right;margin-top:16px"><button class="btn" onclick="closeModal()">取消</button>
+    <button class="btn primary" onclick="saveNewClass()">创建</button></div>`);
+}
+async function saveNewClass() {
+  const name = ($('#cls-name').value || '').trim();
+  if (!name) { toast('班级名称不能为空'); return; }
+  try {
+    await api('/api/class/create', { name, note: $('#cls-note').value.trim() });
+    closeModal(); toast('班级已创建'); await loadClassPanel(); loadStudents();
+  } catch (e) { toast(e.message, 3000); }
+}
+function renameClass(id) {
+  const c = [...CLASS_DATA.active, ...CLASS_DATA.archived].find(x => x.Id === id);
+  showModal('修改班级', `<div class="field"><label>班级名称</label><input id="cls-name" value="${esc(c ? c.Name : '')}"></div>
+    <div class="field" style="margin-top:12px"><label>备注</label><input id="cls-note" value="${esc(c && c.Note ? c.Note : '')}"></div>
+    <div style="text-align:right;margin-top:16px"><button class="btn" onclick="closeModal()">取消</button>
+    <button class="btn primary" onclick="saveRename(${id})">保存</button></div>`);
+}
+async function saveRename(id) {
+  try {
+    await api('/api/class/update', { id, name: $('#cls-name').value.trim(), note: $('#cls-note').value.trim() });
+    closeModal(); toast('已保存'); await loadClassPanel(); loadStudents();
+  } catch (e) { toast(e.message, 3000); }
+}
+async function archiveClass(id) {
+  if (!confirm('归档该班级？可在归档区恢复。')) return;
+  try { await api('/api/class/archive', { id }); toast('已归档'); await loadClassPanel(); loadStudents(); }
+  catch (e) { toast(e.message, 3000); }
+}
+async function restoreClass(id) {
+  try { await api('/api/class/restore', { id }); toast('已恢复'); await loadClassPanel(); loadStudents(); }
+  catch (e) { toast(e.message, 3000); }
+}
+async function deleteClass(id) {
+  if (!confirm('删除该班级？班内考生一并进回收站，可恢复。')) return;
+  try { await api('/api/class/delete', { id }); toast('已删除，可在回收站恢复'); await loadClassPanel(); loadStudents(); }
+  catch (e) { toast(e.message, 3000); }
+}
+async function purgeClass(id) {
+  if (!confirm('彻底清空该班级？班级、考生和成绩将删除，不可恢复。')) return;
+  if (!confirm('再次确认：彻底清空「' + classNameOf(id) + '」？')) return;
+  try { await api('/api/class/purge', { id }); toast('已彻底清空'); await loadClassPanel(); loadStudents(); }
+  catch (e) { toast(e.message, 3000); }
+}
+
+/* ---------- 考生操作 ---------- */
+async function delStudent(ids) {
+  if (!confirm(`确定把选中的 ${ids.length} 名考生移入回收站？(可恢复)`)) return;
+  try {
+    const d = await api('/api/student/delete', { ids });
+    toast('已删除 ' + d.deleted + ' 人' + (d.blocked ? `，${d.blocked} 人因正在进行考试被跳过` : ''));
+    await loadClassPanel(); loadStudents();
+  } catch (e) { toast(e.message, 3000); }
+}
+async function restoreStudent(ids) {
+  try { const d = await api('/api/student/restore', { ids }); toast('已恢复 ' + d.restored + ' 人'); await loadClassPanel(); loadStudents(); }
+  catch (e) { toast(e.message, 3000); }
+}
+async function purgeStudent(ids) {
+  if (!confirm(`彻底删除选中的 ${ids.length} 名考生？成绩将一并删除，不可恢复。`)) return;
+  if (!confirm('再次确认彻底删除？')) return;
+  try { await api('/api/student/purge', { ids }); toast('已彻底删除'); await loadClassPanel(); loadStudents(); }
+  catch (e) { toast(e.message, 3000); }
+}
+
+function classOptions(selected) {
+  const list = CLASS_DATA.active.concat(CLASS_DATA.archived);
+  return `<option value="0"${!selected ? ' selected' : ''}>未分班</option>` +
+    list.map(c => `<option value="${c.Id}"${selected === c.Id ? ' selected' : ''}>${esc(c.Name)}${c.Status === 'archived' ? '（已归档）' : ''}</option>`).join('');
+}
+
+async function editStudent(id) {
+  const d = await api(`/api/student/list?classId=${classIdOf(CUR_CLASS)}&deleted=${STU_TRASH ? 1 : 0}`, undefined, 'GET');
+  const s = (d.list || []).find(x => x.Id === id);
+  if (!s) { toast('未找到该考生'); return; }
+  showModal('修改考生信息', `
+    <div class="form-grid" style="grid-template-columns:1fr 1fr">
+      <div class="field"><label>学号</label><input id="st-code" value="${esc(s.Code)}"></div>
+      <div class="field"><label>姓名</label><input id="st-name" value="${esc(s.Name)}"></div>
+      <div class="field"><label>专业</label><input id="st-major" value="${esc(s.Major || '')}"></div>
+      <div class="field"><label>系统班级</label><select id="st-class">${classOptions(s.ClassId)}</select></div>
+      <div class="field"><label>原表班级（导入信息）</label><input id="st-importclass" value="${esc(s.ClassName || '')}"></div>
+      <div class="field"><label>登录密码</label><input id="st-pwd" value="${esc(s.Pwd)}"></div>
+    </div>
+    <div style="text-align:right;margin-top:16px"><button class="btn" onclick="closeModal()">取消</button>
+    <button class="btn primary" onclick="saveStudent(${id})">保存</button></div>`);
+}
+async function saveStudent(id) {
+  try {
+    await api('/api/student/update', {
+      id, code: $('#st-code').value.trim(), name: $('#st-name').value.trim(),
+      major: $('#st-major').value.trim(), className: $('#st-importclass').value.trim(),
+      classId: Number($('#st-class').value), pwd: $('#st-pwd').value.trim()
+    });
+    closeModal(); toast('已保存'); await loadClassPanel(); loadStudents();
+  } catch (e) { toast(e.message, 3000); }
+}
+
+function transferForm() {
+  if (!STU_SELECTED.size) { toast('请先勾选要转移的考生'); return; }
+  showModal('转移到班级', `<div class="field"><label>目标班级（已选 ${STU_SELECTED.size} 人）</label>
+    <select id="tr-class">${classOptions(0)}</select></div>
+    <div style="text-align:right;margin-top:16px"><button class="btn" onclick="closeModal()">取消</button>
+    <button class="btn primary" onclick="doTransfer()">确定转移</button></div>`);
+}
+async function doTransfer() {
+  try {
+    const d = await api('/api/student/transfer', { ids: [...STU_SELECTED], classId: Number($('#tr-class').value) });
+    closeModal(); toast('已转移 ' + d.moved + ' 人'); await loadClassPanel(); loadStudents();
+  } catch (e) { toast(e.message, 3000); }
+}
+
+/* ---------- 考生导入 ---------- */
+function importStudentForm() {
+  showModal('导入考生', `<div class="hint" style="margin-bottom:10px">模板列：序号 / 学号 / 姓名 / 专业 / 班级 / 密码。考生归入所选班级。</div>
+    <div class="field"><label>导入到班级</label><select id="im-class">${classOptions(CUR_CLASS !== 'all' && CUR_CLASS !== 'unassigned' ? Number(CUR_CLASS) : 0)}</select></div>
+    <div style="text-align:right;margin-top:16px"><button class="btn" onclick="closeModal()">取消</button>
+    <button class="btn primary" onclick="pickImportFile()">选择 Excel 文件</button></div>`);
+}
+function pickImportFile() {
+  IMPORT_CLASS_ID = Number($('#im-class').value);
+  closeModal();
+  $('#stu-file').value = '';
+  $('#stu-file').click();
+}
+
+async function downloadStudentTemplate() {
+  try {
+    const res = await fetch('/api/student/template', { headers: { 'X-Token': TOKEN } });
+    if (!res.ok) throw new Error('模板下载失败');
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = '考生信息导入格式.xlsx';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) { toast(e.message); }
+}
+
+async function doImportStudents(e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  if (!/\.(xlsx|xls)$/i.test(file.name)) { toast('请选择 .xlsx 考生信息模板', 3000); return; }
+  toast('正在导入…', 4000);
+  try {
+    const base64 = await readFileBase64(file);
+    const d = await api('/api/student/importfile', { filename: file.name, base64, classId: IMPORT_CLASS_ID });
+    const rows = (d.rows || []).map(r => `<tr><td>${r.row}</td><td>${esc(r.code)}</td><td>${esc(r.name)}</td>
+      <td>${r.status === 'added' ? '<span class="badge ok">新增</span>' : (r.status === 'updated' ? '<span class="badge ok">已更新</span>' : '<span class="badge danger">失败</span>')}</td>
+      <td class="wrap">${esc(r.msg || '')}</td></tr>`).join('');
+    showModal('考生导入结果', `<div class="import-sum">
+      <div class="stat"><div class="k">数据行</div><div class="v">${d.total}</div></div>
+      <div class="stat"><div class="k">新增</div><div class="v">${d.added}</div></div>
+      <div class="stat"><div class="k">更新</div><div class="v">${d.updated}</div></div>
+      <div class="stat"><div class="k">失败</div><div class="v">${d.failed}</div></div>
+    </div>` + (rows ? `<table><thead><tr><th>行号</th><th>学号</th><th>姓名</th><th>结果</th><th>说明</th></tr></thead><tbody>${rows}</tbody></table>` : ''));
+    await loadClassPanel(); loadStudents();
+  } catch (err) { toast(err.message, 3500); }
+}
+
+/* ---------- 题库批量导入 ---------- */
+async function downloadTemplate() {
+  try {
+    const res = await fetch('/api/q/template', { headers: { 'X-Token': TOKEN } });
+    if (!res.ok) throw new Error('模板下载失败');
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'importQuestionTemplateNew.xls';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) { toast(e.message); }
+}
+
+function readFileBase64(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result).split(',')[1] || '');
+    r.onerror = () => rej(new Error('读取文件失败'));
+    r.readAsDataURL(file);
+  });
+}
+
+async function doImportQuestions(e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const name = file.name;
+  if (!/\.(xls|xlsx)$/i.test(name)) { toast('请选择 .xls / .xlsx 格式的题库模板', 3200); return; }
+  toast('正在导入…', 4000);
+  try {
+    const base64 = await readFileBase64(file);
+    const d = await api('/api/q/import', { filename: name, base64 });
+    const rows = d.rows || [];
+    const head = `<div class="import-sum">
+      <div class="stat"><div class="k">识别到题目</div><div class="v">${d.total}</div></div>
+      <div class="stat"><div class="k">成功导入</div><div class="v">${d.imported}</div></div>
+      <div class="stat"><div class="k">跳过</div><div class="v">${d.skipped}</div></div>
+      <div class="stat"><div class="k">失败</div><div class="v">${d.failed}</div></div>
+    </div>
+    <div class="hint" style="margin:10px 0 4px">模板仅含文字；配图请在题目编辑中插入。</div>`;
+    const body = rows.map(r => `<tr><td>${r.row}</td><td>${esc(r.type || '—')}</td>
+      <td>${r.status === 'imported' ? '<span class="badge ok">已导入</span>' : (r.status === 'skipped' ? '<span class="badge warn">跳过</span>' : '<span class="badge danger">失败</span>')}</td>
+      <td class="wrap">${esc(r.msg || r.mapped || '')}</td></tr>`).join('');
+    showModal('导入结果', head + (rows.length ? `<table><thead><tr><th>行号</th><th>题目类型</th><th>结果</th><th>说明</th></tr></thead><tbody>${body}</tbody></table>` : '<div class="empty">没有可导入的数据行</div>'));
+    loadQuestions();
+  } catch (err) { toast(err.message, 3500); }
+}
+
+function newQuestionForm() { openQuestionForm(null); }
+
+function openQuestionForm(q) {
+  const editing = !!q;
+  const a = (q && q.answer) || {};
+  const type = q ? q.QType : 'single';
+  const typeOpts = Object.entries(QTYPE_NAMES).filter(([v]) => v !== 'subjective')
+    .map(([v, n]) => `<option value="${v}"${v === type ? ' selected' : ''}>${n}</option>`).join('');
+  const fid = q && q.FolderId ? q.FolderId : (Q_FOLDER > 0 ? Q_FOLDER : 0);
+  const ta = 'width:100%;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:13px';
+  showModal(editing ? `编辑题目 #${q.Id}` : '新增题目', `
+    <div class="form-grid" style="grid-template-columns:1fr 1fr">
+      <div class="field"><label>题型</label>
+        <select id="nq-type" onchange="renderAnswerArea()">${typeOpts}</select></div>
+      <div class="field"><label>卷面显示名称</label><input id="nq-display" value="${esc(q ? q.DisplayName : '')}" placeholder="如 单项选择题 / 解答题"></div>
+    </div>
+    <div class="field" style="margin-top:12px"><label>题干</label>
+      <textarea id="nq-stem" rows="3" style="${ta}">${esc(q ? q.Stem : '')}</textarea>
+      <div class="rich-tools"><button class="btn mini" onclick="pickImageFor('#nq-stem')">插入图片</button>
+        <span class="hint">可粘贴截图</span></div>
+      <div class="rich-prev" id="nq-stem-prev"></div></div>
+    <div class="field" style="margin-top:12px"><label>所属文件夹</label><select id="nq-folder">${folderOptionsHtml(fid)}</select></div>
+    <div id="nq-answer-area" style="margin-top:14px"></div>
+    <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;margin-top:12px">
+      <div class="field"><label>难易度</label>
+        <select id="nq-diff">${['简单', '中等', '困难'].map(d => `<option${(q && q.Difficulty ? q.Difficulty : '中等') === d ? ' selected' : ''}>${d}</option>`).join('')}</select></div>
+      <div class="field"><label>知识点</label><input id="nq-know" value="${esc(q ? (q.Knowledge || '') : '')}"></div>
+      <div class="field"><label>标签</label><input id="nq-tags" value="${esc(q ? (q.Tags || '') : '')}"></div>
+    </div>
+    <div class="field" style="margin-top:12px"><label>答案解析</label>
+      <textarea id="nq-analysis" rows="2" style="${ta}">${esc(q ? (q.Analysis || '') : '')}</textarea>
+      <div class="rich-tools"><button class="btn mini" onclick="pickImageFor('#nq-analysis')">插入图片</button>
+        <span class="hint">可粘贴截图</span></div>
+      <div class="rich-prev" id="nq-analysis-prev"></div></div>
+    <input type="file" id="img-file" accept="image/*" style="display:none" onchange="onImgFilePicked(event)">
+    <div class="btn-row"><button class="btn primary" onclick="saveQuestion(${editing ? q.Id : 0})">${editing ? '保存修改' : '保存题目'}</button></div>
+  `);
+  setupRichField($('#nq-stem'), $('#nq-stem-prev'));
+  setupRichField($('#nq-analysis'), $('#nq-analysis-prev'));
+  renderAnswerArea(q);
+}
+
+let NQ_KEYS = [];
+
+function optionRows(prefill) {
+  const opts = prefill || [];
+  const n = Math.max(4, opts.length);
+  const keys = 'ABCDEFGH'.split('').slice(0, n);
+  return keys.map((k, i) => {
+    const on = NQ_KEYS.indexOf(k) >= 0;
+    return `<div class="opt-pick ${on ? 'on' : ''}" data-key="${k}" onclick="toggleOptKey('${k}')">
+      <span class="opt-mark">${on ? '✓' : ''}</span>
+      <span class="opt-letter">${k}</span>
+      <textarea class="opt-text" data-key="${k}" rows="2" onclick="event.stopPropagation()" placeholder="选项内容">${esc(opts[i] ? opts[i].text : '')}</textarea>
+      <button class="btn mini" onclick="event.stopPropagation();pickImageFor(this.previousElementSibling)">图片</button>
+    </div>`;
+  }).join('');
+}
+
+function toggleOptKey(key) {
+  const type = $('#nq-type').value;
+  if (type === 'single') {
+    NQ_KEYS = (NQ_KEYS.length === 1 && NQ_KEYS[0] === key) ? [] : [key];
+  } else {
+    const i = NQ_KEYS.indexOf(key);
+    if (i >= 0) NQ_KEYS.splice(i, 1); else NQ_KEYS.push(key);
+  }
+  refreshOptPicks();
+}
+
+function refreshOptPicks() {
+  $$('.opt-pick').forEach(row => {
+    const key = row.dataset.key;
+    const on = NQ_KEYS.indexOf(key) >= 0;
+    row.classList.toggle('on', on);
+    const mark = row.querySelector('.opt-mark');
+    if (mark) mark.textContent = on ? '✓' : '';
+  });
+  const hint = $('#nq-keys-hint');
+  if (hint) {
+    hint.textContent = NQ_KEYS.length
+      ? ('已标记正确答案：' + NQ_KEYS.join('、'))
+      : '点选正确答案（单选一个，多选可多个）';
+  }
+}
+
+/* ---------- 填空答案行 ---------- */
+
+function blankRowHtml(text, caseOn) {
+  return `<div class="blank-row">
+    <span class="blk-no">第 1 空</span>
+    <input class="blk-text" value="${esc(text || '')}" placeholder="同义答案用 ### 分隔，如 北京###北京市">
+    <label class="chk"><input type="checkbox" class="blk-case"${caseOn ? ' checked' : ''}> 忽略大小写</label>
+    <button class="btn mini danger" onclick="removeBlankRow(this)">删除</button>
+  </div>`;
+}
+
+function renumberBlanks() {
+  $$('#nq-blank-rows .blank-row .blk-no').forEach((el, i) => { el.textContent = '第 ' + (i + 1) + ' 空'; });
+}
+
+function addBlankRow(text, caseOn) {
+  const box = $('#nq-blank-rows');
+  if (!box) return;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = blankRowHtml(text, caseOn);
+  box.appendChild(tmp.firstElementChild);
+  renumberBlanks();
+}
+
+function removeBlankRow(btn) {
+  const box = $('#nq-blank-rows');
+  if (!box || box.children.length <= 1) { toast('至少保留一个空'); return; }
+  const row = btn.closest('.blank-row');
+  if (row) row.remove();
+  renumberBlanks();
+}
+
+function renderAnswerArea(q) {
+  const t = $('#nq-type').value;
+  const a = (q && q.answer) || {};
+  const area = $('#nq-answer-area');
+  const ta = 'width:100%;margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:13px';
+  if (t === 'single' || t === 'multi') {
+    const opts = (q && q.options) || [];
+    NQ_KEYS = (a.keys || []).map(k => String(k).toUpperCase());
+    area.innerHTML = `<label class="hint">选项（可粘贴截图）</label>${optionRows(opts)}
+      <div class="hint" id="nq-keys-hint" style="margin-top:2px"></div>`;
+    area.querySelectorAll('.opt-text').forEach(el => setupRichField(el));
+    refreshOptPicks();
+  } else if (t === 'judge') {
+    const k = (a.keys && a.keys[0]) || 'T';
+    area.innerHTML = `<div class="form-row"><label>正确答案</label>
+      <select id="nq-judge"><option value="T"${k === 'T' ? ' selected' : ''}>正确</option><option value="F"${k === 'F' ? ' selected' : ''}>错误</option></select></div>`;
+  } else if (t === 'fill') {
+    const blanks = a.blanks || [];
+    const cases = a.ignoreCase || [];
+    const legacyCase = !!q && !a.ignoreCase; // 旧题没有该字段，判分时按忽略大小写，这里保持一致
+    const rowsHtml = (blanks.length ? blanks : ['']).map((b, i) =>
+      blankRowHtml(Array.isArray(b) ? b.join('###') : String(b || ''), legacyCase ? true : !!cases[i])).join('');
+    area.innerHTML = `<label class="hint">每行一个空；同义答案用 ### 分隔（如 北京###北京市）。</label>
+      <div id="nq-blank-rows">${rowsHtml}</div>
+      <div class="rich-tools" style="margin-top:8px"><button class="btn mini" onclick="addBlankRow('')">添加一个空</button></div>
+      <label class="chk" style="display:flex;margin-top:12px;gap:6px;align-items:center">
+        <input type="checkbox" id="nq-ignore-order"${a.ignoreOrder ? ' checked' : ''}>
+        忽略空顺序</label>`;
+  } else {
+    area.innerHTML = `<label class="hint">参考答案（主观题人工评分，可留空）</label>
+      <textarea id="nq-ref" rows="3" style="${ta}">${esc(a.reference || '')}</textarea>
+      <div class="rich-tools"><button class="btn mini" onclick="pickImageFor('#nq-ref')">插入图片</button>
+        <span class="hint">可粘贴截图</span></div>
+      <div class="rich-prev" id="nq-ref-prev"></div>`;
+    setupRichField($('#nq-ref'), $('#nq-ref-prev'));
+  }
+}
+
+async function saveQuestion(id) {
+  const t = $('#nq-type').value;
+  const body = {
+    id: id || 0,
+    type: t,
+    stem: $('#nq-stem').value.trim(),
+    display: $('#nq-display').value.trim() || undefined,
+    folderId: Number($('#nq-folder').value || 0),
+    difficulty: $('#nq-diff').value,
+    knowledge: $('#nq-know').value.trim(),
+    tags: $('#nq-tags').value.trim(),
+    analysis: $('#nq-analysis').value.trim()
+  };
+  if (!body.stem) { toast('题干不能为空'); return; }
+  if (t === 'single' || t === 'multi') {
+    body.options = $$('.opt-text').map(i => ({ key: i.dataset.key, text: i.value.trim() })).filter(o => o.text);
+    body.keys = NQ_KEYS.slice();
+    if (t === 'single' && body.keys.length !== 1) { toast('单选题必须点亮且只点亮一个正确选项'); return; }
+    if (t === 'multi' && !body.keys.length) { toast('请点亮正确选项（可多选）'); return; }
+  } else if (t === 'judge') {
+    body.options = [{ key: 'T', text: '正确' }, { key: 'F', text: '错误' }];
+    body.keys = [$('#nq-judge').value];
+  } else if (t === 'fill') {
+    const rows = $$('#nq-blank-rows .blank-row');
+    const blanks = [], cases = [];
+    let bad = false;
+    rows.forEach(r => {
+      const txt = r.querySelector('.blk-text').value.trim();
+      const alts = txt.split('###').map(s => s.trim()).filter(Boolean);
+      if (!alts.length) bad = true;
+      blanks.push(alts.length > 1 ? alts : (alts[0] || ''));
+      cases.push(r.querySelector('.blk-case').checked);
+    });
+    if (!rows.length || bad) { toast('每个空都要填写答案。'); return; }
+    body.blanks = blanks;
+    body.ignoreCase = cases;
+    body.ignoreOrder = $('#nq-ignore-order').checked;
+  } else {
+    body.reference = $('#nq-ref').value.trim();
+    body.options = [];
+  }
+  try {
+    await api(id ? '/api/q/update' : '/api/q/create', body);
+    closeModal(); toast(id ? '题目已更新' : '题目已保存');
+    await loadFolders(); await loadQuestions();   // 保存后立即回读，列表/目录树马上反映修改
+  } catch (e) { toast('保存失败：' + e.message, 3500); }
+}
+
+async function refreshComposeExportGate() {
+  const pkg = $('#btn-export-package');
+  const one = $('#btn-export-paper');
+  const hint = $('#compose-review-hint');
+  try {
+    await ensureExam();
+    if (!EXAM.sessionId) {
+      COMPOSE_EXPORT_STATE = { ready: false, submitted: 0, reviewed: 0, reason: '尚未初始化考试' };
+    } else {
+      const d = await api('/api/review/list?sessionId=' + EXAM.sessionId, undefined, 'GET');
+      const list = d.list || [];
+      const submitted = list.filter(s => !!s.Submitted);
+      const reviewed = submitted.filter(s => !!s.Reviewed);
+      COMPOSE_EXPORT_STATE = {
+        ready: submitted.length > 0 && reviewed.length === submitted.length,
+        submitted: submitted.length,
+        reviewed: reviewed.length,
+        list,
+        reason: submitted.length === 0
+          ? '暂无已交卷答卷'
+          : (reviewed.length < submitted.length ? `还有 ${submitted.length - reviewed.length} 份交卷答卷未评阅` : '全部交卷答卷已评阅')
+      };
+    }
+  } catch (e) {
+    COMPOSE_EXPORT_STATE = { ready: false, submitted: 0, reviewed: 0, reason: '读取评阅状态失败：' + e.message };
+  }
+  if (pkg) pkg.disabled = !COMPOSE_EXPORT_STATE.ready;
+  if (one) one.disabled = !COMPOSE_EXPORT_STATE.ready;
+  if (hint) {
+    hint.textContent = COMPOSE_EXPORT_STATE.ready
+      ? `全部 ${COMPOSE_EXPORT_STATE.submitted} 份交卷答卷已评阅，可导出`
+      : COMPOSE_EXPORT_STATE.reason + '，暂不能导出';
+    hint.style.color = COMPOSE_EXPORT_STATE.ready ? '#0a7a4a' : '#9a5b00';
+  }
+  return COMPOSE_EXPORT_STATE;
+}
+
+async function loadSinglePaper() {
+  try {
+    await ensureExam();
+    await refreshComposeExportGate();
+    if (!EXAM.paperId) { $('#single-paper').innerHTML = '<div class="empty">尚未组卷，点击右上角“组卷”开始。</div>'; return; }
+    PE_PAPER = EXAM.paperId;
+    const d = await api('/api/paper/detail?id=' + EXAM.paperId, undefined, 'GET');
+    PE_DETAIL = d;
+    const p = d.paper || {};
+    const secs = d.sections || [];
+    const itemCount = (d.items || []).length;
+    const actual = secs.reduce((n, s) => n + (s.items || []).reduce((m, it) => m + Number(it.Score || 0), 0), 0);
+    const secHtml = secs.map(s => `<div style="display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid #f0f1f3">
+      <span><b>${esc(s.Name || '未命名大题')}</b></span>
+      <span class="hint">${(s.items || []).length} 题 · 设定 ${peScore(s.Score)} 分 · 实际 ${(s.items || []).reduce((m, it) => m + Number(it.Score || 0), 0)} 分</span></div>`).join('');
+    $('#single-paper').innerHTML = `<div style="display:grid;grid-template-columns:120px 1fr;gap:10px 18px;align-items:baseline;padding:4px 2px 12px">
+      <span class="hint">试卷标题</span><span><b style="font-size:16px">${esc(p.Name || EXAM.paperName)}</b></span>
+      <span class="hint">卷面总分</span><span>${p.TotalScore || 0} 分（题目合计 ${actual} 分）</span>
+      <span class="hint">状态</span><span>${p.Status === 'published' ? '<span class="badge ok">已发布</span>' : '<span class="badge warn">草稿</span>'}　${itemCount} 道题</span>
+    </div>${secHtml || '<div class="empty">该试卷暂无大题</div>'}`;
+  } catch (e) {
+    $('#single-paper').innerHTML = '<div class="empty">读取试卷失败：' + esc(e.message) + '</div>';
+  }
+}
+
+/* ---------- 组卷入口 ---------- */
+let PC_ROWS = [];
+let PC_DRAG_INDEX = -1;
+
+async function startCompose() {
+  try {
+    await ensureExam();
+    if (EXAM.paperId) {
+      toast('已有试卷，直接打开试卷结构');
+      await editPaper(EXAM.paperId);
+      return;
+    }
+    PC_ROWS = [{ type: 'single', name: QTYPE_NAMES.single, score: '' }];
+    showModal('组卷', `
+      <div class="form-grid">
+        <div class="field"><label>试卷名称</label><input id="pc-name" value="期末考试卷"></div>
+      </div>
+      <div class="hint" style="margin:10px 0 2px">先设置大题。题量不在这里填，进入大题后按从题库选中的题目数量统计。</div>
+      <div id="pc-rows"></div>
+      <div class="btn-row">
+        <button class="btn mini" onclick="addComposeSection()">添加题型</button>
+        <span class="hint">每种题型只能设一个大题；拖动左侧 ⋮⋮ 可调整大题顺序</span>
+      </div>
+      <div class="btn-row">
+        <button class="btn primary" onclick="submitCompose()">创建并进入组卷</button>
+        <button class="btn" onclick="closeModal()">取消</button>
+      </div>`, true);
+    renderComposeRows();
+  } catch (e) { toast('打开组卷失败：' + e.message, 3500); }
+}
+
+function readComposeRows() {
+  PC_ROWS = Array.from(document.querySelectorAll('#pc-rows .pc-row')).map(row => ({
+    type: row.querySelector('.pc-type')?.value || '',
+    name: (row.querySelector('.pc-title')?.value || '').trim(),
+    score: row.querySelector('.pc-score')?.value || ''
+  }));
+}
+
+function renderComposeRows() {
+  const box = $('#pc-rows');
+  if (!box) return;
+  box.innerHTML = PC_ROWS.map((r, i) => {
+    // 已添加过的题型不再出现在其他大题的题型下拉里
+    const usedByOthers = new Set(PC_ROWS.filter((x, j) => j !== i).map(x => x.type));
+    const opts = QTYPE_ORDER.filter(t => t === r.type || !usedByOthers.has(t))
+      .map(t => `<option value="${esc(t)}"${t === r.type ? ' selected' : ''}>${esc(QTYPE_NAMES[t] || t)}</option>`).join('');
+    return `<div class="pc-row" data-index="${i}" ondrop="pcDrop(event,${i})" ondragover="pcDragOver(event)" ondragleave="pcDragLeave(event)">
+      <span class="pc-drag" draggable="true" ondragstart="pcDragStart(event,${i})" ondragend="pcDragEnd(event)" title="拖拽调整大题顺序">⋮⋮</span>
+      <select class="pc-type" data-index="${i}" data-last="${esc(QTYPE_NAMES[r.type] || r.type)}" onchange="pcTypeChanged(this)">${opts}</select>
+      <input class="pc-title" value="${esc(r.name)}" placeholder="大题名称">
+      <input class="pc-score" type="number" min="0.01" step="0.01" value="${esc(r.score)}" placeholder="大题总分">
+      <button class="btn mini danger" onclick="removeComposeSection(${i})">删</button>
+    </div>`;
+  }).join('') || '<div class="empty">还没有大题，请添加题型</div>';
+}
+
+function pcTypeChanged(el) {
+  const idx = Number(el.dataset.index);
+  const old = el.dataset.last || '';
+  const newType = el.value;
+  readComposeRows();
+  const row = PC_ROWS[idx];
+  if (!row) return;
+  if (!row.name || row.name === old) row.name = QTYPE_NAMES[newType] || newType;
+  row.type = newType;
+  renderComposeRows();
+}
+
+function pcDragStart(e, index) {
+  PC_DRAG_INDEX = index;
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(index));
+  }
+}
+
+function pcDragOver(e) {
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  const row = e.currentTarget;
+  if (row && row.classList) row.classList.add('drag-over');
+}
+
+function pcDragLeave(e) {
+  const row = e.currentTarget;
+  if (row && row.classList) row.classList.remove('drag-over');
+}
+
+function pcDragEnd() {
+  PC_DRAG_INDEX = -1;
+  $$('#pc-rows .pc-row.drag-over').forEach(x => x.classList.remove('drag-over'));
+}
+
+function pcDrop(e, toIndex) {
+  e.preventDefault();
+  $$('#pc-rows .pc-row.drag-over').forEach(x => x.classList.remove('drag-over'));
+  const fromIndex = PC_DRAG_INDEX;
+  PC_DRAG_INDEX = -1;
+  if (fromIndex < 0 || fromIndex === toIndex) return;
+  readComposeRows();
+  const moved = PC_ROWS.splice(fromIndex, 1)[0];
+  if (!moved) return;
+  PC_ROWS.splice(toIndex, 0, moved);
+  renderComposeRows();
+}
+
+
+function addComposeSection() {
+  readComposeRows();
+  const used = new Set(PC_ROWS.map(r => r.type));
+  const type = QTYPE_ORDER.find(t => !used.has(t));
+  if (!type) { toast('所有题型都已添加'); return; }
+  PC_ROWS.push({ type, name: QTYPE_NAMES[type] || type, score: '' });
+  renderComposeRows();
+}
+
+function removeComposeSection(index) {
+  readComposeRows();
+  PC_ROWS.splice(index, 1);
+  renderComposeRows();
+}
+
+async function submitCompose() {
+  readComposeRows();
+  const name = ($('#pc-name')?.value || '').trim();
+  if (!name) { toast('试卷名称不能为空'); return; }
+  if (!PC_ROWS.length) { toast('请至少设置一个大题'); return; }
+  const used = new Set();
+  const sections = [];
+  for (const r of PC_ROWS) {
+    const score = Number(r.score);
+    if (!r.type) { toast('请选择题型'); return; }
+    if (used.has(r.type)) { toast('同一题型只能设置一个大题'); return; }
+    used.add(r.type);
+    if (!Number.isFinite(score) || score <= 0) { toast('大题总分必须大于 0'); return; }
+    sections.push({ type: r.type, name: r.name || QTYPE_NAMES[r.type], score });
+  }
+  try {
+    const d = await api('/api/paper/create', { name, sections });
+    toast('试卷已创建，请进入大题选题');
+    EXAM_PROMISE = null;
+    await loadOverview();
+    closeModal();
+    await editPaper(d.paperId);
+  } catch (e) { toast('创建试卷失败：' + e.message, 3500); }
+}
+
+/* ---------- 导出资料包 ---------- */
+async function exportPackage() {
+  const btn = $('#btn-export-package');
+  const fmtEl = $('#package-format');
+  const fmt = fmtEl ? fmtEl.value : 'docx';
+  const fmtLabel = fmt === 'pdf' ? 'PDF' : 'Word';
+  const oldText = btn.textContent;
+  try {
+    await ensureExam();
+    if (!EXAM.paperId || !EXAM.sessionId) { toast('尚未初始化试卷和考试'); return; }
+    const gate = await refreshComposeExportGate();
+    if (!gate.ready) { toast(gate.reason + '，暂不能导出资料包', 4000); return; }
+    btn.disabled = true;
+    btn.textContent = '生成中…';
+    toast(fmt === 'pdf' ? '正在生成 PDF 资料包，可能需要几十秒' : '正在生成 Word 资料包', 5000);
+    const url = `/api/paper/export/package?id=${EXAM.paperId}&sessionId=${EXAM.sessionId}&format=${fmt}&token=${encodeURIComponent(TOKEN)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('资料包生成失败');
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = (EXAM.paperName || '考试资料') + '_' + fmtLabel + '_资料包.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+  } catch (e) { toast(e.message || '资料包生成失败', 4000); }
+  finally {
+    btn.disabled = !COMPOSE_EXPORT_STATE.ready;
+    btn.textContent = oldText;
+  }
+}
+
+/* ---------- 导出考生答卷 ---------- */
+let PE_EXPORT_PAPER = 0;
+async function openPaperExportDialog(paperId) {
+  try {
+    await ensureExam();
+    const gate = await refreshComposeExportGate();
+    if (!gate.ready) { toast(gate.reason + '，暂不能导出答卷', 4000); return; }
+    PE_EXPORT_PAPER = Number(paperId || EXAM.paperId || 0);
+    if (!PE_EXPORT_PAPER || !EXAM.sessionId) { toast('尚未初始化本次考试'); return; }
+    showModal('导出考生答卷', `
+      <div class="form-grid">
+        <div class="field"><label>考生</label><select id="ep-student"><option value="">加载中…</option></select></div>
+      </div>
+      <div class="hint" style="margin:8px 0 2px">仅列出已交卷且已评阅完成的考生，未评阅答卷不能导出。</div>
+      <div class="btn-row"><button class="btn primary" id="btn-ep-export">导出答卷</button><span class="hint" id="ep-hint"></span></div>`, false);
+    $('#btn-ep-export').onclick = exportSelectedPaper;
+    await loadExportStudents();
+  } catch (e) { toast('读取考生失败：' + e.message, 3500); }
+}
+
+async function loadExportStudents() {
+  const sel = $('#ep-student'), hint = $('#ep-hint');
+  if (!sel) return;
+  const sid = EXAM.sessionId;
+  sel.innerHTML = '<option value="">加载中…</option>';
+  try {
+    const d = await api('/api/review/list?sessionId=' + sid, undefined, 'GET');
+    const list = (d.list || []).filter(s => !!s.Submitted && !!s.Reviewed);
+    sel.innerHTML = list.length ? list.map(s => `<option value="${esc(s.Code)}">${esc(s.Code)} ${esc(s.Name)}${s.TotalScore != null ? ' · ' + fmtScore(s.TotalScore) + ' 分' : ''}</option>`).join('')
+      : '<option value="">暂无已评阅考生</option>';
+    hint.textContent = list.length ? `共 ${list.length} 名已评阅考生` : '暂无已评阅考生';
+  } catch (e) {
+    sel.innerHTML = '<option value="">加载失败</option>';
+    hint.textContent = '加载失败：' + e.message;
+  }
+}
+
+async function exportSelectedPaper() {
+  const code = $('#ep-student').value;
+  if (!code) { toast('请先选择考生'); return; }
+  const gate = await refreshComposeExportGate();
+  if (!gate.ready) { toast(gate.reason + '，暂不能导出答卷', 4000); return; }
+  window.open(`/api/paper/export?id=${PE_EXPORT_PAPER}&sessionId=${EXAM.sessionId}&code=${encodeURIComponent(code)}&token=${encodeURIComponent(TOKEN)}`, '_blank');
+}
+
+/* ---------- 试卷结构与大题 ---------- */
+let PE_PAPER = 0;
+let PE_DETAIL = null;
+let PE_VIEW = 'structure';
+let PE_SECTION = 0;
+let PE_DRAG_SECTION = 0;
+let PE_PICK_LIST = [];
+let PE_PICK_SELECTED = new Set();
+let PE_PICK_KEYWORD = '';
+
+async function editPaper(id) {
+  try {
+    PE_PAPER = Number(id || EXAM.paperId || CUR_PAPER || 0);
+    if (!PE_PAPER) { toast('尚未初始化试卷'); return; }
+    const d = await api('/api/paper/detail?id=' + PE_PAPER, undefined, 'GET');
+    PE_DETAIL = d;
+    PE_VIEW = 'structure';
+    PE_SECTION = 0;
+    showModal('试卷结构 · ' + esc(d.paper.Name || ''), `
+      <div class="pe-meta">
+        <label class="pe-title-label">试卷名称
+          <input id="pe-title" value="${esc(d.paper.Name || '')}">
+        </label>
+        <button class="btn mini" onclick="savePaperMeta()">保存名称</button>
+        <span class="hint">试卷总分 ${d.paper.TotalScore || 0} 分，由各大题总分合计</span>
+      </div>
+      <div id="pe-body"></div>`, true);
+    renderPaperEditor();
+  } catch (e) { toast('读取试卷失败：' + e.message, 3500); }
+}
+
+function paperStemPreview(s) {
+  return esc(String(s || '').replace(/\[\[img:\d+\]\]/g, '[图片]').slice(0, 78));
+}
+
+function peSection() {
+  return (PE_DETAIL && PE_DETAIL.sections || []).find(s => Number(s.Id) === Number(PE_SECTION));
+}
+
+function peScore(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+function renderPaperEditor() {
+  const body = $('#pe-body');
+  if (!body || !PE_DETAIL) return;
+  PE_VIEW = 'structure';
+  PE_SECTION = 0;
+  const secs = PE_DETAIL.sections || [];
+  const used = new Set(secs.map(s => s.QType));
+  const canAdd = QTYPE_ORDER.some(t => !used.has(t));
+  const isDraft = !PE_DETAIL.paper || PE_DETAIL.paper.Status !== 'published';
+  const total = secs.reduce((n, s) => n + peScore(s.Score), 0);
+  const itemCount = secs.reduce((n, s) => n + peScore(s.count), 0);
+  const secHtml = secs.map((s, si) => {
+    const score = peScore(s.Score);
+    const actual = peScore(s.actual);
+    const diff = Math.abs(actual - score) >= 0.01;
+    return `<div class="pe-section" data-section-id="${s.Id}" ondrop="peSecDrop(event,${s.Id})" ondragover="peSecDragOver(event)" ondragleave="peSecDragLeave(event)">
+      <div class="pe-head">
+        <span class="pe-drag" draggable="true" ondragstart="peSecDragStart(event,${s.Id})" ondragend="peSecDragEnd(event)" title="拖拽调整大题顺序">⋮⋮</span>
+        <span class="pe-seq">${si + 1}</span>
+        <input class="pe-sec-name" data-id="${s.Id}" value="${esc(s.Name)}">
+        <label class="pe-score-label">总分
+          <input class="pe-sec-score" data-id="${s.Id}" type="number" min="0.01" step="0.01" value="${score}">
+        </label>
+        <button class="btn mini" onclick="savePaperSectionMeta(${s.Id})">保存</button>
+        <span class="hint ${diff ? 'pe-bad' : ''}">${s.count || 0} 题 · 实际 ${actual} 分${diff ? `（差 ${(actual - score).toFixed(2)}）` : ''}</span>
+        <span class="pe-ops">
+          <button class="btn mini primary" onclick="openPaperSection(${s.Id})">编辑题目</button>
+          <button class="btn mini" onclick="movePaperSection(${s.Id},-1)" ${si === 0 ? 'disabled' : ''}>↑</button>
+          <button class="btn mini" onclick="movePaperSection(${s.Id},1)" ${si === secs.length - 1 ? 'disabled' : ''}>↓</button>
+          <button class="btn mini danger" onclick="deletePaperSection(${s.Id})">删除</button>
+        </span>
+      </div>
+    </div>`;
+  }).join('');
+  body.innerHTML = `
+    <div class="pe-toolbar">
+      <span class="hint">${secs.length} 个大题 · ${itemCount} 题 · 大题总分合计 ${total} 分；拖动左侧 ⋮⋮ 可调整顺序</span>
+      <button class="btn mini" id="btn-pe-add" onclick="showAddSection()" ${canAdd ? '' : 'disabled'}>新增大题</button>
+      <button class="btn mini" onclick="validateCurrentPaper()">校验试卷</button>
+    </div>
+    <div id="pe-add-section"></div>
+    ${secHtml || '<div class="empty">还没有大题，先新增大题</div>'}
+    <div id="pe-checks" class="pe-checks"></div>
+    <div class="pe-footer">
+      <button class="btn primary" onclick="finishPaperEdit(${isDraft ? 'true' : 'false'})">${isDraft ? '完成组卷' : '完成并校验'}</button>
+      <span class="hint">各大题题量按已选小题数量统计，单题分值默认平均分配。</span>
+    </div>`;
+}
+
+function showAddSection() {
+  const used = new Set((PE_DETAIL.sections || []).map(s => s.QType));
+  const opts = QTYPE_ORDER.filter(t => !used.has(t))
+    .map(t => `<option value="${esc(t)}">${esc(QTYPE_NAMES[t] || t)}</option>`).join('');
+  if (!opts) { toast('所有题型都已是大题'); return; }
+  $('#pe-add-section').innerHTML = `<div class="pe-add-box">
+    <select id="pe-new-type" onchange="peNewTypeChanged()">${opts}</select>
+    <input id="pe-new-name" placeholder="大题名称">
+    <input id="pe-new-score" type="number" min="0.01" step="0.01" placeholder="大题总分">
+    <button class="btn mini primary" onclick="createPaperSection()">添加</button>
+    <button class="btn mini" onclick="closeAddSection()">取消</button>
+  </div>`;
+  peNewTypeChanged();
+}
+
+function peNewTypeChanged() {
+  const t = $('#pe-new-type')?.value;
+  const input = $('#pe-new-name');
+  if (input && !input.value.trim() && t) input.value = QTYPE_NAMES[t] || t;
+}
+
+function closeAddSection() {
+  const box = $('#pe-add-section');
+  if (box) box.innerHTML = '';
+}
+
+async function createPaperSection() {
+  const type = $('#pe-new-type')?.value;
+  const name = ($('#pe-new-name')?.value || '').trim();
+  const score = peScore($('#pe-new-score')?.value);
+  if (!type) { toast('请选择题型'); return; }
+  if (score <= 0) { toast('大题总分必须大于 0'); return; }
+  try {
+    await api('/api/paper/section/create', { paperId: PE_PAPER, type, name, score });
+    toast('大题已添加');
+    closeAddSection();
+    await refreshPaperEditor();
+  } catch (e) { toast(e.message, 3500); }
+}
+
+async function savePaperSectionMeta(sectionId) {
+  const name = (document.querySelector(`.pe-sec-name[data-id="${sectionId}"]`)?.value || '').trim();
+  const score = peScore(document.querySelector(`.pe-sec-score[data-id="${sectionId}"]`)?.value);
+  if (!name) { toast('大题名称不能为空'); return; }
+  if (score <= 0) { toast('大题总分必须大于 0'); return; }
+  try {
+    await api('/api/paper/section/meta', { paperId: PE_PAPER, sectionId, name, score });
+    toast('大题已保存');
+    await refreshPaperEditor();
+  } catch (e) { toast(e.message, 3500); }
+}
+
+async function deletePaperSection(sectionId) {
+  const s = (PE_DETAIL.sections || []).find(x => Number(x.Id) === Number(sectionId));
+  if (!s) return;
+  if (!confirm(`删除大题“${s.Name}”及其中 ${s.count || 0} 道题？`)) return;
+  try {
+    await api('/api/paper/section/delete', { paperId: PE_PAPER, sectionId });
+    toast('大题已删除');
+    await refreshPaperEditor();
+  } catch (e) { toast(e.message, 3500); }
+}
+
+async function movePaperSection(sectionId, dir) {
+  try {
+    await api('/api/paper/section/move', { paperId: PE_PAPER, sectionId, dir });
+    await refreshPaperEditor();
+  } catch (e) { toast(e.message, 3500); }
+}
+
+function capturePaperSectionMeta() {
+  for (const s of (PE_DETAIL.sections || [])) {
+    const nameEl = document.querySelector(`.pe-sec-name[data-id="${s.Id}"]`);
+    const scoreEl = document.querySelector(`.pe-sec-score[data-id="${s.Id}"]`);
+    if (nameEl && nameEl.value.trim()) s.Name = nameEl.value.trim();
+    if (scoreEl) {
+      const sc = peScore(scoreEl.value);
+      if (sc > 0) s.Score = sc;
+    }
+  }
+}
+
+function peSecDragStart(e, sectionId) {
+  PE_DRAG_SECTION = sectionId;
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(sectionId));
+  }
+}
+
+function peSecDragOver(e) {
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  const sec = e.currentTarget;
+  if (sec && sec.classList) sec.classList.add('drag-over');
+}
+
+function peSecDragLeave(e) {
+  const sec = e.currentTarget;
+  if (!sec) return;
+  if (e.relatedTarget && sec.contains(e.relatedTarget)) return;
+  if (sec.classList) sec.classList.remove('drag-over');
+}
+
+function peSecDragEnd() {
+  PE_DRAG_SECTION = 0;
+  $$('.pe-section.drag-over').forEach(x => x.classList.remove('drag-over'));
+}
+
+async function peSecDrop(e, targetId) {
+  e.preventDefault();
+  $$('.pe-section.drag-over').forEach(x => x.classList.remove('drag-over'));
+  const fromId = PE_DRAG_SECTION;
+  PE_DRAG_SECTION = 0;
+  if (!fromId || fromId === targetId || !PE_DETAIL) return;
+
+  const secs = PE_DETAIL.sections || [];
+  const from = secs.findIndex(s => Number(s.Id) === Number(fromId));
+  const to = secs.findIndex(s => Number(s.Id) === Number(targetId));
+  if (from < 0 || to < 0) return;
+
+  capturePaperSectionMeta();
+  const moved = secs.splice(from, 1)[0];
+  secs.splice(to, 0, moved);
+  PE_DETAIL.sections = secs;
+  renderPaperEditor();
+
+  try {
+    await api('/api/paper/section/reorder', { paperId: PE_PAPER, sectionIds: secs.map(s => Number(s.Id)) });
+    toast('大题顺序已调整');
+  } catch (err) {
+    toast(err.message, 3500);
+    try { await refreshPaperEditor(); } catch (_) { }
+  }
+}
+
+function openPaperSection(sectionId) {
+  PE_VIEW = 'section';
+  PE_SECTION = sectionId;
+  PE_PICK_LIST = [];
+  PE_PICK_SELECTED.clear();
+  PE_PICK_KEYWORD = '';
+  renderPaperSection();
+}
+
+function backToPaperStructure() {
+  PE_VIEW = 'structure';
+  PE_SECTION = 0;
+  const mt = $('#modal-title');
+  if (mt) mt.textContent = '试卷结构 · ' + (PE_DETAIL.paper.Name || '');
+  renderPaperEditor();
+}
+
+function renderPaperSection() {
+  const body = $('#pe-body');
+  const s = peSection();
+  if (!body || !s) { backToPaperStructure(); return; }
+  PE_VIEW = 'section';
+  PE_SECTION = s.Id;
+  const mt = $('#modal-title');
+  if (mt) mt.textContent = '试卷结构 · ' + (s.Name || '大题');
+  const items = s.items || [];
+  const actual = items.reduce((n, it) => n + peScore(it.Score), 0);
+  const diff = Math.abs(actual - peScore(s.Score)) >= 0.01;
+  const isDraft = !PE_DETAIL.paper || PE_DETAIL.paper.Status !== 'published';
+  body.innerHTML = `
+    <div class="pe-subhead">
+      <button class="btn mini" onclick="backToPaperStructure()">← 返回试卷结构</button>
+      <b>${esc(s.Name)}</b>
+      <span class="hint ${diff ? 'pe-bad' : ''}">总分 ${peScore(s.Score)} 分 · ${items.length} 题 · 实际 ${actual} 分${diff ? `（差 ${(actual - peScore(s.Score)).toFixed(2)}）` : ''}</span>
+    </div>
+    <div class="pe-toolbar">
+      <button class="btn mini primary" onclick="openQuestionPicker()">从题库选题</button>
+      <button class="btn mini danger" onclick="deleteSelectedPaperItems()">批量删除</button>
+      <button class="btn mini" onclick="balancePaperSection()">平均分配</button>
+      <button class="btn mini" onclick="validateCurrentPaper()">校验试卷</button>
+      <span class="hint" id="pe-selected-hint">已选 0 题</span>
+    </div>
+    <div id="pe-pick-panel" class="pe-pick-panel hidden">
+      <div class="pe-pick-head">
+        <input id="pe-pick-keyword" placeholder="搜索题干" value="${esc(PE_PICK_KEYWORD)}">
+        <button class="btn mini" onclick="loadPaperPicker()">搜索</button>
+        <label class="pe-check-label"><input type="checkbox" id="pe-pick-all" onchange="togglePaperPickAll(this)"> 全选</label>
+        <button class="btn mini primary" onclick="addSelectedPaperQuestions()">添加到大题</button>
+      </div>
+      <div id="pe-pick-list" class="pe-pick-list"></div>
+    </div>
+    <div class="pe-items" id="pe-item-list">${items.length ? items.map((it, ii) => `<div class="pe-item">
+      <input type="checkbox" class="pe-item-check" data-id="${it.QuestionId}" onchange="updatePaperSelection()">
+      <span class="pe-no">${ii + 1}</span>
+      <span class="pe-stem">${paperStemPreview(it.Stem)}</span>
+      <label class="pe-score-label">分值
+        <input class="pe-item-score" data-id="${it.QuestionId}" type="number" min="0.01" step="0.01" value="${peScore(it.Score)}" onchange="savePaperItemScore(${it.QuestionId},this.value)">
+      </label>
+      <span class="pe-ops">
+        <button class="btn mini" onclick="movePaperItem(${it.QuestionId},-1)" ${ii === 0 ? 'disabled' : ''}>↑</button>
+        <button class="btn mini" onclick="movePaperItem(${it.QuestionId},1)" ${ii === items.length - 1 ? 'disabled' : ''}>↓</button>
+        <button class="btn mini danger" onclick="deletePaperItem(${it.QuestionId})">删除</button>
+      </span>
+    </div>`).join('') : '<div class="empty">该大题还没有题目，从题库选题或返回结构调整</div>'}</div>
+    <div id="pe-checks" class="pe-checks"></div>
+    <div class="pe-footer">
+      <button class="btn" onclick="backToPaperStructure()">返回试卷结构</button>
+      <button class="btn primary" onclick="finishPaperEdit(${isDraft ? 'true' : 'false'})">${isDraft ? '完成组卷' : '完成并校验'}</button>
+    </div>`;
+  updatePaperSelection();
+  if (PE_PICK_LIST.length) renderPaperPicker();
+}
+
+async function refreshPaperEditor() {
+  if (!PE_PAPER) return;
+  try {
+    const d = await api('/api/paper/detail?id=' + PE_PAPER, undefined, 'GET');
+    PE_DETAIL = d;
+    if (PE_VIEW === 'section' && peSection()) renderPaperSection();
+    else renderPaperEditor();
+    if (PAGE === 'compose') await loadSinglePaper();
+  } catch (e) { toast('刷新试卷失败：' + e.message, 3500); }
+}
+
+async function savePaperMeta() {
+  if (!PE_PAPER) return;
+  const name = $('#pe-title').value.trim();
+  if (!name) { toast('试卷名称不能为空'); return; }
+  try {
+    const d = await api('/api/paper/meta', { paperId: PE_PAPER, name });
+    if (PE_DETAIL && PE_DETAIL.paper) PE_DETAIL.paper.Name = d.name;
+    const mt = $('#modal-title');
+    if (mt) mt.textContent = '试卷结构 · ' + d.name;
+    EXAM.paperName = d.name;
+    if (PAGE === 'compose') await loadSinglePaper();
+    toast('试卷名称已保存');
+  } catch (e) { toast(e.message, 3500); }
+}
+
+async function savePaperItemScore(questionId, value) {
+  const score = peScore(value);
+  if (score <= 0) { toast('题目分值必须大于 0'); renderPaperSection(); return; }
+  try {
+    await api('/api/paper/item/score', { paperId: PE_PAPER, questionId, score });
+    await refreshPaperEditor();
+  } catch (e) { toast(e.message, 3500); renderPaperSection(); }
+}
+
+async function deletePaperItem(questionId) {
+  if (!confirm('从本大题删除这道题？')) return;
+  try {
+    await api('/api/paper/item/delete', { paperId: PE_PAPER, questionIds: [questionId] });
+    toast('题目已删除');
+    await refreshPaperEditor();
+  } catch (e) { toast(e.message, 3500); }
+}
+
+function updatePaperSelection() {
+  const n = document.querySelectorAll('.pe-item-check:checked').length;
+  const el = $('#pe-selected-hint');
+  if (el) el.textContent = '已选 ' + n + ' 题';
+}
+
+async function deleteSelectedPaperItems() {
+  const ids = Array.from(document.querySelectorAll('.pe-item-check:checked')).map(x => Number(x.dataset.id));
+  if (!ids.length) { toast('请先勾选要删除的题目'); return; }
+  if (!confirm(`删除已选的 ${ids.length} 道题？`)) return;
+  try {
+    const d = await api('/api/paper/item/delete', { paperId: PE_PAPER, questionIds: ids });
+    toast('已删除 ' + (d.deleted || 0) + ' 道题');
+    await refreshPaperEditor();
+  } catch (e) { toast(e.message, 3500); }
+}
+
+async function balancePaperSection() {
+  if (!PE_SECTION) return;
+  try {
+    await api('/api/paper/section/balance', { paperId: PE_PAPER, sectionId: PE_SECTION });
+    toast('已按大题总分平均分配');
+    await refreshPaperEditor();
+  } catch (e) { toast(e.message, 3500); }
+}
+
+function openQuestionPicker() {
+  const panel = $('#pe-pick-panel');
+  if (!panel) return;
+  panel.classList.remove('hidden');
+  loadPaperPicker();
+}
+
+async function loadPaperPicker() {
+  const s = peSection();
+  if (!s) return;
+  PE_PICK_KEYWORD = ($('#pe-pick-keyword')?.value || '').trim();
+  let url = `/api/q/list?folderId=-2&deleted=0&type=${encodeURIComponent(s.QType)}`;
+  if (PE_PICK_KEYWORD) url += '&keyword=' + encodeURIComponent(PE_PICK_KEYWORD);
+  try {
+    const d = await api(url, undefined, 'GET');
+    PE_PICK_LIST = d.list || [];
+    renderPaperPicker();
+  } catch (e) { toast('读取题库失败：' + e.message, 3500); }
+}
+
+function renderPaperPicker() {
+  const box = $('#pe-pick-list');
+  if (!box) return;
+  const s = peSection();
+  if (!s) return;
+  const selected = new Set((s.items || []).map(x => Number(x.QuestionId)));
+  box.innerHTML = PE_PICK_LIST.length ? PE_PICK_LIST.map(q => {
+    const used = selected.has(Number(q.Id));
+    const checked = PE_PICK_SELECTED.has(Number(q.Id));
+    return `<div class="pe-pick-item ${used ? 'used' : ''}">
+      <input type="checkbox" class="pe-pick-check" data-id="${q.Id}" ${used ? 'disabled' : ''} ${checked ? 'checked' : ''} onchange="paperPickChanged(this)">
+      <span class="pe-no">${q.Id}</span>
+      <span class="pe-stem">${paperStemPreview(q.Stem)}</span>
+      <span class="hint">${used ? '已在本大题' : (QTYPE_NAMES[q.QType] || q.QType)}</span>
+    </div>`;
+  }).join('') : '<div class="empty">没有可选题的题目</div>';
+  const all = $('#pe-pick-all');
+  if (all) all.checked = false;
+}
+
+function paperPickChanged(el) {
+  const id = Number(el.dataset.id);
+  if (el.checked) PE_PICK_SELECTED.add(id); else PE_PICK_SELECTED.delete(id);
+}
+
+function togglePaperPickAll(el) {
+  document.querySelectorAll('.pe-pick-check:not(:disabled)').forEach(x => {
+    x.checked = el.checked;
+    paperPickChanged(x);
+  });
+}
+
+async function addSelectedPaperQuestions() {
+  if (!PE_SECTION) return;
+  const ids = Array.from(PE_PICK_SELECTED);
+  if (!ids.length) { toast('请先勾选题目'); return; }
+  try {
+    const d = await api('/api/paper/item/add', { paperId: PE_PAPER, sectionId: PE_SECTION, questionIds: ids });
+    toast('已添加 ' + (d.added || 0) + ' 题' + (d.skipped ? `，跳过 ${d.skipped} 题` : ''));
+    PE_PICK_SELECTED.clear();
+    PE_PICK_LIST = [];
+    PE_PICK_KEYWORD = '';
+    await refreshPaperEditor();
+  } catch (e) { toast(e.message, 3500); }
+}
+
+async function validateCurrentPaper(closeOnPass = false) {
+  try {
+    const d = await api('/api/paper/validate?id=' + PE_PAPER, undefined, 'GET');
+    renderPaperChecks(d.checks || []);
+    if (d.pass) {
+      toast('校验通过');
+      if (closeOnPass) {
+        closeModal();
+        if (PAGE === 'compose') await loadSinglePaper();
+      }
+    } else {
+      toast('校验未通过，请按提示修改', 3500);
+    }
+    return d;
+  } catch (e) { toast(e.message, 3500); return null; }
+}
+
+async function finishPaperEdit(publish) {
+  if (PE_VIEW === 'structure') {
+    try {
+      const title = $('#pe-title');
+      if (!title) return;
+      const name = title.value.trim();
+      if (!name) { toast('试卷名称不能为空'); return; }
+      if (name !== (PE_DETAIL.paper.Name || '')) {
+        await api('/api/paper/meta', { paperId: PE_PAPER, name });
+        PE_DETAIL.paper.Name = name;
+      }
+      for (const s of (PE_DETAIL.sections || [])) {
+        const nameEl = document.querySelector(`.pe-sec-name[data-id="${s.Id}"]`);
+        const scoreEl = document.querySelector(`.pe-sec-score[data-id="${s.Id}"]`);
+        if (!nameEl || !scoreEl) continue;
+        const secName = nameEl.value.trim();
+        const secScore = peScore(scoreEl.value);
+        if (!secName) { toast(`“${s.Name}”的大题名称不能为空`); return; }
+        if (secScore <= 0) { toast(`“${s.Name}”的大题总分必须大于 0`); return; }
+        if (secName !== s.Name || secScore !== peScore(s.Score)) {
+          await api('/api/paper/section/meta', { paperId: PE_PAPER, sectionId: s.Id, name: secName, score: secScore });
+          s.Name = secName;
+          s.Score = secScore;
+        }
+      }
+      await refreshPaperEditor();
+    } catch (e) { toast(e.message, 3500); return; }
+  }
+
+  const check = await validateCurrentPaper(false);
+  if (!check || !check.pass) return;
+  if (!publish) {
+    closeModal();
+    if (PAGE === 'compose') await loadSinglePaper();
+    toast('校验通过');
+    return;
+  }
+
+  try {
+    const d = await api('/api/session/list', undefined, 'GET');
+    const existing = (d.list || []).some(s => Number(s.PaperId) === Number(PE_PAPER));
+    if (!existing) {
+      const paperName = PE_DETAIL.paper.Name || '本次考试';
+      await openParticipantPicker('create', 0, async (ids) => {
+        const pub = await api('/api/paper/publish', { id: PE_PAPER });
+        if (!pub.pass) throw new Error(pub.msg || '校验未通过，不能发布');
+        await api('/api/session/create', {
+          paperId: PE_PAPER,
+          name: paperName + '考试',
+          mode: 'manual',
+          studentIds: ids
+        });
+        EXAM_PROMISE = null;
+        await loadOverview();
+        toast(`组卷完成，试卷已发布，已选择 ${ids.length} 名学生`, 3500);
+        go('sessions');
+      });
+      return;
+    }
+
+    const pub = await api('/api/paper/publish', { id: PE_PAPER });
+    if (!pub.pass) {
+      renderPaperChecks(pub.checks || []);
+      toast(pub.msg || '校验未通过，不能发布', 3500);
+      return;
+    }
+    EXAM_PROMISE = null;
+    await loadOverview();
+    closeModal();
+    toast('试卷已发布', 3500);
+    go('sessions');
+  } catch (e) { toast('完成组卷失败：' + e.message, 3500); }
+}
+
+function renderPaperChecks(checks) {
+  const box = $('#pe-checks');
+  if (!box) return;
+  box.innerHTML = checks.map(c => `<div class="pe-check ${c.pass ? 'ok' : 'warn'}">
+    <span class="pe-check-badge">${c.pass ? '通过' : '未通过'}</span>
+    <b>${esc(c.name || '')}</b><span class="hint">${esc(c.msg || '')}</span>
+  </div>`).join('');
+}
+
+async function movePaperItem(questionId, dir) {
+  try {
+    await api('/api/paper/item/move', { paperId: PE_PAPER, questionId, dir });
+    await refreshPaperEditor();
+  } catch (e) { toast(e.message, 3500); }
+}
+
+/* ---------- 参考学生选择 ---------- */
+let PART_MODE = 'create';
+let PART_SESSION = 0;
+let PART_LIST = [];
+let PART_SELECTED = new Set();
+let PART_KEYWORD = '';
+let PART_ON_CONFIRM = null;
+
+async function openParticipantPicker(mode, sessionId, onConfirm) {
+  PART_MODE = mode;
+  PART_SESSION = Number(sessionId || 0);
+  PART_LIST = [];
+  PART_SELECTED = new Set();
+  PART_KEYWORD = '';
+  PART_ON_CONFIRM = onConfirm;
+  const isCreate = mode === 'create';
+  showModal(isCreate ? '选择参考学生' : '添加学生到本场', `
+    <div class="hint" id="part-hint">${isCreate
+      ? '只有选中的学生可以登录本场考试。创建后还可以在考试页继续添加。'
+      : '只显示尚未在本场名单中的学生；添加后本场开始/结束时间不变。'}</div>
+    <div class="pe-pick-head">
+      <input id="part-keyword" placeholder="搜索学号、姓名或班级" oninput="partFilter(this.value)">
+      <button type="button" class="btn mini" onclick="togglePartAll()">全选 / 取消</button>
+      <span class="hint" id="part-count">已选 0 人</span>
+    </div>
+    <div id="part-list" class="pe-pick-list" style="max-height:52vh"></div>
+    <div class="btn-row">
+      <button type="button" class="btn primary" onclick="confirmParticipantPicker()">${isCreate ? '确认并创建考试' : '加入本场考试'}</button>
+      <button type="button" class="btn" onclick="closeModal()">取消</button>
+    </div>`, true);
+  await loadParticipantCandidates();
+}
+
+async function loadParticipantCandidates() {
+  const box = $('#part-list'), hint = $('#part-hint');
+  if (!box) return;
+  box.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    let list = (await api('/api/student/list?deleted=0', undefined, 'GET')).list || [];
+    if (PART_MODE === 'add') {
+      const mon = await api('/api/session/monitor?sessionId=' + PART_SESSION, undefined, 'GET');
+      const existing = new Set((mon.list || []).map(x => String(x.Code)));
+      list = list.filter(s => !existing.has(String(s.Code)));
+    }
+    PART_LIST = list;
+    renderParticipantList();
+    if (hint) hint.textContent = PART_MODE === 'create'
+      ? `共 ${PART_LIST.length} 名在册学生，请选择本场参考学生；可搜索或点“全选 / 取消”。`
+      : `共有 ${PART_LIST.length} 名可添加学生；添加后考试时间不变。`;
+  } catch (e) {
+    box.innerHTML = '<div class="empty">读取学生失败：' + esc(e.message) + '</div>';
+  }
+}
+
+function renderParticipantList() {
+  const box = $('#part-list');
+  if (!box) return;
+  const kw = PART_KEYWORD.trim().toLowerCase();
+  const list = PART_LIST.filter(s => {
+    if (!kw) return true;
+    return [s.Code, s.Name, s.SysClass, s.ClassName].some(x => String(x || '').toLowerCase().includes(kw));
+  });
+  box.innerHTML = list.length ? list.map(s => `<div class="pe-pick-item">
+    <input type="checkbox" class="part-check" data-id="${Number(s.Id)}" ${PART_SELECTED.has(Number(s.Id)) ? 'checked' : ''} onchange="partChanged(this)">
+    <span class="pe-no">${esc(s.Code)}</span>
+    <span class="pe-stem">${esc(s.Name)}<span class="hint">　${esc(s.SysClass || s.ClassName || '未分班')}</span></span>
+  </div>`).join('') : '<div class="empty">没有符合条件的学生</div>';
+  updatePartCount();
+}
+
+function partChanged(el) {
+  const id = Number(el.dataset.id);
+  if (!Number.isFinite(id)) return;
+  if (el.checked) PART_SELECTED.add(id); else PART_SELECTED.delete(id);
+  updatePartCount();
+}
+
+function partFilter(value) {
+  PART_KEYWORD = value || '';
+  renderParticipantList();
+}
+
+function togglePartAll() {
+  const kw = PART_KEYWORD.trim().toLowerCase();
+  const visible = PART_LIST.filter(s => {
+    if (!kw) return true;
+    return [s.Code, s.Name, s.SysClass, s.ClassName].some(x => String(x || '').toLowerCase().includes(kw));
+  });
+  if (!visible.length) return;
+  const all = visible.every(s => PART_SELECTED.has(Number(s.Id)));
+  visible.forEach(s => {
+    const id = Number(s.Id);
+    if (all) PART_SELECTED.delete(id); else PART_SELECTED.add(id);
+  });
+  renderParticipantList();
+}
+
+function updatePartCount() {
+  const el = $('#part-count');
+  if (el) el.textContent = '已选 ' + PART_SELECTED.size + ' 人';
+}
+
+async function confirmParticipantPicker() {
+  const ids = Array.from(PART_SELECTED).map(Number).filter(Number.isFinite);
+  if (!ids.length) { toast('请至少选择一名学生'); return; }
+  if (typeof PART_ON_CONFIRM !== 'function') return;
+  try {
+    await PART_ON_CONFIRM(ids);
+    closeModal();
+  } catch (e) { toast((e.message || '操作失败'), 3500); }
+}
+
+async function openAddStudents(sessionId) {
+  const id = Number(sessionId || EXAM.sessionId || 0);
+  if (!id) { toast('尚未初始化考试'); return; }
+  await ensureExam();
+  await openParticipantPicker('add', id, async (ids) => {
+    const d = await api('/api/session/addstudents', { sessionId: id, studentIds: ids });
+    toast(`已添加 ${d.added} 人` + (d.skipped ? `，跳过 ${d.skipped} 人` : '') + '；考试时间不变', 3500);
+    await loadExamPanel();
+  });
+}
+
+/* ---------- 考试 ---------- */
+function dtLocal(v) {
+  const s = String(v == null ? '' : v).trim();
+  return s ? s.replace(' ', 'T').slice(0, 16) : '';
+}
+function pad2(n) { return n < 10 ? '0' + n : String(n); }
+function fmtRemain(sec) {
+  sec = Number(sec);
+  if (sec < 0) return '不限时';
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return pad2(m) + ':' + pad2(s);
+}
+function sessionTimeHtml(s) {
+  if (['prep', 'scheduled'].includes(s.Status)) {
+    return `<div class="exam-time-edit">
+      <input class="exam-time" id="exam-start" type="datetime-local" value="${esc(dtLocal(s.StartAt))}">
+      <span class="hint">→</span>
+      <input class="exam-time" id="exam-end" type="datetime-local" value="${esc(dtLocal(s.EndAt))}">
+      <button class="btn mini" onclick="saveExamSchedule(${s.Id})">保存时间</button>
+      <span class="hint">保存后到开始时间自动开考</span>
+    </div>`;
+  }
+  if (s.Status === 'paused') {
+    return `<span>${esc(s.StartAt || '未开始')}　→　已暂停，剩余 <b>${fmtRemain(Number(s.PausedRemainingSec))}</b>，继续后计时</span>`;
+  }
+  const extra = Number(s.ExtraMinutes) > 0 ? `　<span class="hint">已延时 ${Number(s.ExtraMinutes)} 分钟</span>` : '';
+  return `<span>${esc(s.StartAt || '未开始')}　→　${esc(s.EndAt || '不限时')}${extra}</span>`;
+}
+function examActions(s) {
+  let h = '';
+  if (['prep', 'scheduled'].includes(s.Status)) h += `<button class="btn mini primary" onclick="startSession(${s.Id})">开始考试</button> `;
+  if (s.Status === 'running') h += `<button class="btn mini" onclick="pauseSession(${s.Id})">暂停考试</button> `;
+  if (s.Status === 'paused') h += `<button class="btn mini primary" onclick="resumeSession(${s.Id})">继续考试</button> `;
+  if (['running', 'paused'].includes(s.Status)) {
+    h += `<button class="btn mini" onclick="openExtendExam(${s.Id})">延时</button> `;
+    h += `<button class="btn mini danger" onclick="finishSession(${s.Id})">结束考试</button> `;
+  }
+  if (['prep', 'scheduled', 'running', 'paused'].includes(s.Status)) h += `<button class="btn mini" onclick="openAddStudents(${s.Id})">添加学生</button> `;
+  h += `<button class="btn mini" onclick="monitor(${s.Id},'${esc(s.Name)}')">监考</button> `;
+  if (s.Status === 'finished') h += `<button class="btn mini" onclick="archiveSession(${s.Id})">归档</button> `;
+  if (['finished', 'archived', 'cleared'].includes(s.Status)) h += `<button class="btn mini" onclick="restartSession(${s.Id})">重新准备</button> `;
+  return h;
+}
+
+async function loadExamPanel() {
+  try {
+    await ensureExam();
+    const d = await api('/api/session/list', undefined, 'GET');
+    const s = (d.list || [])[0];
+    if (!s) { $('#exam-panel').innerHTML = '<div class="empty">尚未初始化考试</div>'; return; }
+    EXAM.sessionId = Number(s.Id);
+    EXAM.sessionName = s.Name || '';
+    EXAM.sessionStatus = s.Status || '';
+    EXAM.students = Number(s.Students || 0);
+    EXAM.submitted = Number(s.Submitted || 0);
+    CUR_SESSION = EXAM.sessionId;
+    $('#exam-panel').innerHTML = `<div style="display:grid;grid-template-columns:120px 1fr;gap:10px 18px;align-items:baseline;padding:4px 2px 14px">
+      <span class="hint">本次考试</span><span><b style="font-size:16px">${esc(s.Name)}</b>　${statusBadge(s.Status)}</span>
+      <span class="hint">试卷</span><span>${esc(s.PaperName)}</span>
+      <span class="hint">考试码</span><span style="font-family:Consolas,monospace">${esc(s.Code || '未生成')}</span>
+      <span class="hint">时间</span><span>${sessionTimeHtml(s)}</span>
+      <span class="hint">人数</span><span>${s.Students} 人，已交卷 ${s.Submitted} 人</span>
+    </div>
+    <div class="btn-row" style="border-top:1px solid #f0f1f3;padding-top:12px">${examActions(s)}</div>`;
+    $('#monitor-card').classList.add('hidden');
+    if (window.__examRefresh) { clearTimeout(window.__examRefresh); window.__examRefresh = null; }
+    if (s.Status === 'scheduled') {
+      window.__examRefresh = setTimeout(() => { if (PAGE === 'sessions') loadExamPanel(); }, 8000);
+    }
+  } catch (e) { $('#exam-panel').innerHTML = '<div class="empty">读取考试失败：' + esc(e.message) + '</div>'; }
+}
+
+async function saveExamSchedule(id) {
+  id = Number(id || EXAM.sessionId || 0);
+  const start = $('#exam-start') ? $('#exam-start').value : '';
+  const end = $('#exam-end') ? $('#exam-end').value : '';
+  if (!start || !end) { toast('请同时填写开始时间和结束时间'); return; }
+  try {
+    const d = await api('/api/session/schedule', { sessionId: id, startAt: start, endAt: end });
+    toast(d.msg || '考试时间已保存', 3500);
+    await loadExamPanel();
+  } catch (e) { toast(e.message); }
+}
+
+async function pauseSession(id) {
+  id = Number(id || EXAM.sessionId || 0);
+  if (!confirm('暂停本场考试？所有考生将锁定作答，计时暂停。')) return;
+  try { await api('/api/session/pause', { sessionId: id }); toast('考试已暂停'); await loadExamPanel(); } catch (e) { toast(e.message); }
+}
+
+async function resumeSession(id) {
+  id = Number(id || EXAM.sessionId || 0);
+  try { await api('/api/session/resume', { sessionId: id }); toast('考试已继续'); await loadExamPanel(); } catch (e) { toast(e.message); }
+}
+
+function openExtendExam(id) {
+  const paused = ['paused'].includes(EXAM.sessionStatus);
+  showModal('延长考试时间', `
+    <div class="form-grid">
+      <div class="field"><label>延长分钟</label><input id="ext-min" type="number" min="1" max="600" value="10"></div>
+    </div>
+    <div class="hint" style="margin-top:10px">${paused ? '暂停期间延长，继续后按新的剩余时间计时。' : '延长后结束时间顺延，考生端会自动刷新倒计时。'}</div>
+    <div class="btn-row" style="justify-content:flex-end;margin-top:14px">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn primary" onclick="doExtendExam(${id})">确定延时</button>
+    </div>`);
+}
+
+async function doExtendExam(id) {
+  const el = $('#ext-min');
+  const minutes = Number(el ? el.value : 0);
+  if (!minutes || minutes < 1 || minutes > 600) { toast('请输入 1～600 之间的分钟数'); return; }
+  try {
+    const d = await api('/api/session/extend', { sessionId: id, minutes });
+    closeModal();
+    toast(d.msg || ('已延长 ' + minutes + ' 分钟'), 3500);
+    await loadExamPanel();
+  } catch (e) { toast(e.message); }
+}
+
+async function genCode(id) {
+  try {
+    id = Number(id || EXAM.sessionId || 0);
+    if (!id) { toast('尚未初始化考试'); return; }
+    const d = await api('/api/session/code', { sessionId: id });
+    showModal('本次考试码', `
+      <div class="code-big">${esc(d.code)}</div>
+      <div class="code-meta">服务器 ${esc(d.ip)}:${d.port}<br>
+      客户端输入考试码连接。</div>
+      <div class="hint" style="margin-top:14px;text-align:center">更换服务器地址后需重新生成。</div>`);
+    loadExamPanel();
+  } catch (e) { toast(e.message); }
+}
+async function startSession(id) {
+  id = Number(id || EXAM.sessionId || 0);
+  if (!id) { toast('尚未初始化考试'); return; }
+  if (!confirm('开始本次考试？所有考生将同步进入答题。')) return;
+  try { await api('/api/session/start', { sessionId: id }); toast('考试已开始'); loadExamPanel(); } catch (e) { toast(e.message); }
+}
+async function finishSession(id) {
+  id = Number(id || EXAM.sessionId || 0);
+  if (!id) { toast('尚未初始化考试'); return; }
+  if (!confirm('结束并强制收卷？以服务端最后收到的作答为准。')) return;
+  try { await api('/api/session/finish', { sessionId: id }); toast('已收卷，将自动判分'); loadExamPanel(); } catch (e) { toast(e.message); }
+}
+async function archiveSession(id) {
+  id = Number(id || EXAM.sessionId || 0);
+  if (!id) { toast('尚未初始化考试'); return; }
+  try {
+    toast('正在归档...');
+    const d = await api('/api/session/archive', { sessionId: id });
+    toast(`归档 ${d.archived} 人，数据库快照${d.dbBackup ? '成功' : '失败'}，文件清单${d.manifest ? '已生成' : '未生成'}`);
+    loadExamPanel();
+  } catch (e) { toast('归档失败：' + e.message); }
+}
+async function restartSession(id) {
+  id = Number(id || EXAM.sessionId || 0);
+  if (!id) { toast('尚未初始化考试'); return; }
+  if (!confirm('清空本场作答、评分和快照，保留试卷和考生？')) return;
+  try {
+    await api('/api/session/restart', { sessionId: id });
+    toast('已重新准备，可以开始考试');
+    await loadExamPanel();
+  } catch (e) { toast('重新准备失败：' + e.message); }
+}
+async function monitor(id, name) {
+  CUR_SESSION = id;
+  $('#mon-title').textContent = name + '（#' + id + '）';
+  $('#monitor-card').classList.remove('hidden');
+  $('#verify-box').innerHTML = '';
+  const d = await api('/api/session/monitor?sessionId=' + id, undefined, 'GET');
+  const rows = (d.list || []).map(s => `<tr>
+    <td>${esc(s.Code)}</td><td>${esc(s.Name)}</td><td>${esc(s.Major || '')}</td><td>${esc(s.ClassName || '')}</td>
+    <td>${s.Submitted ? '<span class="badge ok">已交卷</span>' : (s.LastSeen ? '<span class="badge warn">作答中</span>' : '<span class="badge">未接入</span>')}</td>
+    <td>${s.Answered}</td><td>${s.Violations}</td><td>${fmtScore(s.TotalScore)}</td>
+    <td class="hint">${esc(s.LastSeen || '—')}</td></tr>`).join('');
+  $('#monitor-list').innerHTML = `<table><thead><tr><th>学号</th><th>姓名</th><th>专业</th><th>班级</th><th>状态</th><th>已答题数</th><th>违规记录</th><th>得分</th><th>最后心跳</th></tr></thead><tbody>${rows}</tbody></table>`;
+  $('#monitor-card').scrollIntoView({ behavior: 'smooth' });
+}
+async function doVerify() {
+  try {
+    const d = await api('/api/session/verify?sessionId=' + CUR_SESSION, undefined, 'GET');
+    const ex = (d.exceptions || []).map(e => `<tr><td>${esc(e.code)}</td><td>${esc(e.name)}</td><td>${e.dbAnswered}</td><td>${e.archiveAnswered}</td><td>${e.clientAnswered == null ? '未回传' : e.clientAnswered}</td><td class="wrap">${esc((e.issues || []).join('；'))}</td></tr>`).join('');
+    $('#verify-box').innerHTML = `<div class="check ${d.pass === d.total ? 'ok' : 'bad'}"><span class="st">${d.pass === d.total ? '通过' : '异常'}</span>
+      <span>三方校验 ${d.pass}/${d.total} 人一致${d.exceptions.length ? '，异常 ' + d.exceptions.length + ' 人' : ''}</span></div>
+      ${ex ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>学号</th><th>姓名</th><th>主库</th><th>归档</th><th>客户端</th><th>问题</th></tr></thead><tbody>${ex}</tbody></table></div>` : ''}`;
+  } catch (e) { toast(e.message); }
+}
+async function doArchive() { await archiveSession(CUR_SESSION); await doVerify(); }
+async function doClear() {
+  if (!confirm('下发清除？客户端删除本场缓存，服务端保留归档。')) return;
+  try {
+    const d = await api('/api/session/clear', { sessionId: CUR_SESSION });
+    toast('已下发，待客户端回执（' + d.tasks + ' 台）');
+    const st = await api('/api/session/clearstatus?sessionId=' + CUR_SESSION, undefined, 'GET');
+    $('#verify-box').innerHTML += `<div class="hint" style="margin-top:12px">清除回执：` +
+      (st.summary || []).map(x => `${x.Status} ${x.n}`).join('，') + '</div>';
+  } catch (e) { toast(e.message); }
+}
+
+/* ---------- 阅卷 ---------- */
+async function loadReview() {
+  try {
+    await ensureExam();
+    const sid = Number(EXAM.sessionId || 0);
+    if (!sid) { toast('尚未初始化考试'); return; }
+    CUR_SESSION = sid;
+    const d = await api('/api/review/list?sessionId=' + sid, undefined, 'GET');
+    CUR_SESSION_PAPER = Number(d.paperId || 0);
+    RV_REVIEWER_TEXT = (d.reviewer && d.reviewer.text) || 'xxx';
+    RV_REVIEWER_MEDIA = Number((d.reviewer && d.reviewer.mediaId) || 0);
+    RV_GRADING = {
+      autoGradeObjective: !d.grading || d.grading.autoGradeObjective !== false,
+      multiPartialScore: !!(d.grading && d.grading.multiPartialScore)
+    };
+    renderGradingPanel();
+    renderReviewerPanel();
+    renderReviewStudents(d.list);
+    $('#rv-sheet').innerHTML = '<div class="empty">选择左侧考生查看答卷</div>';
+  } catch (e) { toast('读取阅卷数据失败：' + e.message, 3500); }
+}
+function renderReviewStudents(list) {
+  $('#rv-students').innerHTML = (list || []).map(s =>
+    `<div class="stu" data-code="${esc(s.Code)}" onclick="openSheet('${esc(s.Code)}',this)">
+       <span>${esc(s.Code)} ${esc(s.Name)}</span>
+       <span class="hint">${fmtScore(s.TotalScore)} · ${s.Reviewed ? '<span class="badge ok">已评阅</span>' : (s.Submitted ? '<span class="badge warn">待评阅</span>' : '<span class="badge">未交卷</span>')}</span></div>`).join('') || '<div class="empty">无考生</div>';
+  $$('.stu').forEach(x => { if (x.dataset.code === CUR_STUDENT) x.classList.add('active'); });
+}
+function renderGradingPanel() {
+  const box = $('#rv-grading');
+  if (!box) return;
+  box.innerHTML = `<div style="padding:10px 12px;border:1px solid #e5e7eb;border-radius:8px;background:#fafafa">
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <b>评卷设置</b><span class="hint">本场统一使用，保存后立即重算已交卷考生</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
+      <label style="display:flex;align-items:center;gap:6px">
+        <input id="rv-auto-grade" type="checkbox" ${RV_GRADING.autoGradeObjective ? 'checked' : ''}>
+        自动评卷
+      </label>
+      <span class="hint">选中时，选择题、填空题、判断题自动判题</span>
+      <label style="display:flex;align-items:center;gap:6px">
+        <input id="rv-multi-partial" type="checkbox" ${RV_GRADING.multiPartialScore ? 'checked' : ''}>
+        多选部分得分
+      </label>
+      <span class="hint">选中时漏选按比例得分；不选须全部选对</span>
+      <button class="btn mini primary" onclick="saveGradingSettings()">保存并应用</button>
+      <span class="hint">小题得分保留一位小数，四舍五入</span>
+    </div>
+  </div>`;
+}
+async function saveGradingSettings() {
+  if (!CUR_SESSION) { toast('本次考试尚未加载'); return; }
+  const auto = $('#rv-auto-grade').checked;
+  const multi = $('#rv-multi-partial').checked;
+  if (!auto && RV_GRADING.autoGradeObjective) {
+    if (!confirm('关闭自动评卷会清除尚未人工改判的客观题自动分数，是否继续？')) return;
+  }
+  try {
+    const d = await api('/api/review/settings', { sessionId: CUR_SESSION, autoGradeObjective: auto, multiPartialScore: multi });
+    RV_GRADING = { autoGradeObjective: !!d.autoGradeObjective, multiPartialScore: !!d.multiPartialScore };
+    renderGradingPanel();
+    const rl = await api('/api/review/list?sessionId=' + CUR_SESSION, undefined, 'GET');
+    renderReviewStudents(rl.list);
+    if (CUR_STUDENT) await openSheet(CUR_STUDENT, $$('.stu').find(x => x.dataset.code === CUR_STUDENT));
+    toast('评卷设置已保存，已重算 ' + (d.rescored || 0) + ' 名考生');
+  } catch (e) { toast('保存失败：' + e.message, 3500); }
+}
+function renderReviewerPanel() {
+  const box = $('#rv-reviewer');
+  if (!box) return;
+  box.innerHTML = `<div style="padding:10px 12px;border:1px solid #e5e7eb;border-radius:8px;background:#fafafa">
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <b>本次考试评卷人</b>
+      <span class="hint">本次考试统一使用，可随时修改</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <label style="display:flex;align-items:center;gap:6px">文字
+        <input id="rv-reviewer-text" style="width:180px;padding:6px 8px;border:1px solid #d0d5dd;border-radius:6px" value="${esc(RV_REVIEWER_TEXT)}" oninput="onReviewerTextInput(this)">
+      </label>
+      <label style="display:flex;align-items:center;gap:6px">或上传无背景图片
+        <input id="rv-reviewer-file" type="file" accept="image/png,image/webp,image/gif" onchange="uploadReviewerFile(this)">
+      </label>
+      <button class="btn mini primary" onclick="saveSessionReviewer()">保存评卷人</button>
+      <button class="btn mini" onclick="clearReviewerImage()">清除图片</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
+      <span class="hint">预览：</span><span id="rv-reviewer-preview"></span>
+    </div>
+  </div>`;
+  renderReviewerPreview();
+}
+
+function renderReviewerPreview() {
+  const p = $('#rv-reviewer-preview');
+  if (!p) return;
+  if (RV_REVIEWER_MEDIA > 0) {
+    p.innerHTML = `<span style="display:inline-flex;align-items:center;justify-content:center;min-width:90px;height:40px;padding:2px 8px;border:1px solid #d0d5dd;border-radius:4px;background-color:#fff;background-image:linear-gradient(45deg,#eef1f5 25%,transparent 25%),linear-gradient(-45deg,#eef1f5 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#eef1f5 75%),linear-gradient(-45deg,transparent 75%,#eef1f5 75%);background-size:10px 10px;background-position:0 0,0 5px,5px -5px,-5px 0"><img src="${mediaUrl(RV_REVIEWER_MEDIA)}" style="max-height:34px;max-width:200px;object-fit:contain" alt="评卷人图片"></span>`;
+  } else {
+    p.innerHTML = `<span style="display:inline-flex;align-items:center;min-width:90px;height:28px;padding:0 8px;border:1px dashed #d0d5dd;border-radius:4px;background:#fff">${esc(RV_REVIEWER_TEXT || 'xxx')}</span>`;
+  }
+}
+
+function onReviewerTextInput(el) {
+  RV_REVIEWER_TEXT = el.value;
+  if (!RV_REVIEWER_MEDIA) renderReviewerPreview();
+}
+
+function clearReviewerImage() {
+  RV_REVIEWER_MEDIA = 0;
+  const f = $('#rv-reviewer-file');
+  if (f) f.value = '';
+  renderReviewerPreview();
+}
+
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+}
+
+async function uploadReviewerFile(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  if (!/^image\//.test(f.type || '')) { toast('请选择图片文件'); input.value = ''; return; }
+  if (f.size > 10 * 1024 * 1024) { toast('评卷人图片不能超过 10MB'); input.value = ''; return; }
+  try {
+    const base64 = await readFileBase64(f);
+    const d = await api('/api/media/upload', { name: f.name, base64 });
+    RV_REVIEWER_MEDIA = Number(d.id || 0);
+    renderReviewerPreview();
+    toast('图片已上传，保存后生效');
+  } catch (e) {
+    input.value = '';
+    toast('图片上传失败：' + e.message, 3500);
+  }
+}
+
+async function saveSessionReviewer() {
+  if (!CUR_SESSION) { toast('本次考试尚未加载'); return; }
+  const text = ($('#rv-reviewer-text').value || '').trim() || 'xxx';
+  try {
+    const d = await api('/api/session/reviewer', { sessionId: CUR_SESSION, text, mediaId: RV_REVIEWER_MEDIA });
+    RV_REVIEWER_TEXT = d.text || 'xxx';
+    RV_REVIEWER_MEDIA = Number(d.mediaId || 0);
+    renderReviewerPreview();
+    toast('评卷人已保存，本次考试导出统一使用');
+  } catch (e) { toast('保存失败：' + e.message, 3500); }
+}
+
+function scoreSliderHtml(it) {
+  if (!MANUAL_TYPES.includes(it.type)) return '';
+  const full = fmtScore(it.fullScore);
+  const scored = it.score != null;
+  const display = scored ? (fmtScore(it.score) + ' 分') : (it.answered ? '未评分' : '0 分（未作答）');
+  const value = scored ? fmtScore(it.score) : '0';
+  return `<div class="q-score-slider">
+    <span class="tip">拖动评分</span>
+    <div class="labels"><span>0</span>
+      <input type="range" min="0" max="${full}" step="0.1" value="${value}" id="rg-${it.questionId}" ${it.answered ? '' : 'disabled'} oninput="syncScoreFromRange(${it.questionId})" onchange="autoSaveScore(${it.questionId})">
+      <span>${full}</span>
+    </div>
+    <span class="val" id="rgv-${it.questionId}">${display}</span>
+    <span class="hint">满分 ${full} 分，步进 0.1</span>
+  </div>`;
+}
+
+async function openSheet(code, el) {
+  CUR_STUDENT = code;
+  $$('.stu').forEach(x => x.classList.remove('active'));
+  if (el) el.classList.add('active');
+  const d = await api(`/api/review/sheet?sessionId=${CUR_SESSION}&code=${encodeURIComponent(code)}`, undefined, 'GET');
+  const optsMap = it => (it.options || []).reduce((m, o) => (m[o.key] = o.text, m), {});
+  const fmt = (ans, it) => {
+    if (!ans) return '（未作答）';
+    if (ans.keys && ans.keys.length) return ans.keys.map(k => k + '. ' + richHtml(optsMap(it)[k] || '')).join('　');
+    if (ans.blanks) return ans.blanks.map(b => richHtml(b)).join(' ｜ ');
+    if (ans.text || (ans.images && ans.images.length)) {
+      return renderAnswerHtml(it) || '（未作答）';
+    }
+    return '（未作答）';
+  };
+  const fmtStd = it => {
+    const s = it.standard || {};
+    if (s.keys && s.keys.length) return s.keys.map(k => k + '. ' + richHtml(optsMap(it)[k] || '')).join('　');
+    if (s.blanks) return s.blanks.map(b => Array.isArray(b) ? b.map(x => richHtml(x)).join('###') : richHtml(b)).join('；');
+    if (s.reference) return richHtml(s.reference);
+    return '—';
+  };
+  const cards = (d.items || []).map(it => `
+    <div class="q-card" id="qc-${it.questionId}">
+      <div class="q-head"><span><b>第 ${it.seq} 题</b> <span class="tag">${esc(it.display || it.type)}</span></span>
+        <span class="hint">满分 ${fmtScore(it.fullScore)}　自动判分 ${fmtScore(it.autoScore)}</span></div>
+      <div class="q-stem">${richHtml(it.stem)}</div>
+      ${(it.options || []).map(o => `<div class="q-opt">${esc(o.key)}. ${richHtml(o.text)}</div>`).join('')}
+      <div class="answer-line"><b>考生作答：</b>${fmt(it.answer, it)}</div>
+      <div class="std-line"><b>标准答案：</b>${fmtStd(it)}</div>
+      <div class="q-score">
+        <label class="hint">得分</label>
+        <input type="number" step="0.1" min="0" max="${fmtScore(it.fullScore)}" value="${it.score != null ? fmtScore(it.score) : (it.answered ? '' : '0')}" placeholder="${it.answered ? '未评分' : '未作答，0 分'}" id="sc-${it.questionId}" ${it.answered ? '' : 'disabled'} onchange="autoSaveScore(${it.questionId})" onkeydown="scoreInputKeydown(event, ${it.questionId})" title="输入后自动保存，按回车跳到下一道未评分题" style="width:90px">
+        <span class="hint" id="op-${it.questionId}">${esc(reviewScoreStatus(it))}</span>
+      </div>
+      ${scoreSliderHtml(it)}
+    </div>`).join('');
+  RV_SHEET = d;
+  $('#rv-sheet').innerHTML = `<div class="card-head"><h2>${esc(d.student.Name)}（${esc(d.student.Code)}）</h2>
+      <div class="btn-row">
+        <span class="badge" id="rv-badge"></span>
+        <span class="hint">总分 <b id="rv-total"></b></span>
+      </div></div>${cards || '<div class="empty">无题目</div>'}
+      <div class="review-submit-bar">
+        <span class="hint" id="rv-submit-hint"></span>
+        <button class="btn primary" id="btn-submit-review" onclick="submitReview()"></button>
+      </div>`;
+  renderReviewState();
+}
+
+function reviewScoreStatus(it) {
+  if (!it.answered) return '未作答，0 分';
+  if (it.score == null) return '未评分';
+  if (it.operator === 'auto') return '自动判分';
+  return '手工评分';
+}
+
+function renderReviewState() {
+  const d = RV_SHEET;
+  if (!d) return;
+  const items = d.items || [];
+  const total = items.reduce((sum, it) => sum + (it.score != null ? Number(it.score) : 0), 0);
+  d.total = total;
+  const badge = $('#rv-badge');
+  if (badge) {
+    badge.textContent = d.reviewed ? '已评阅' : (d.submitted ? '待评阅' : '未交卷');
+    badge.className = 'badge ' + (d.reviewed ? 'ok' : (d.submitted ? 'warn' : ''));
+  }
+  const totalEl = $('#rv-total');
+  if (totalEl) totalEl.textContent = fmtScore(total);
+  const btn = $('#btn-submit-review');
+  if (btn) {
+    btn.textContent = d.reviewed ? '已提交成绩' : (d.submitted ? '提交成绩' : '未交卷');
+    btn.disabled = !(d.submitted && !d.reviewed);
+  }
+  const hint = $('#rv-submit-hint');
+  if (hint) {
+    hint.textContent = d.submitted
+      ? (d.reviewed ? '本卷成绩已提交，如需修改请先改分。' : '全部作答题给分后，点击页面底部按钮提交成绩。')
+      : '考生尚未交卷，暂不能提交成绩。';
+  }
+}
+const SCORE_SAVING = new Map();
+
+function scoreInputKeydown(e, qid) {
+  if (e.key !== 'Enter' && e.keyCode !== 13) return;
+  e.preventDefault();
+  autoSaveScore(qid, true);
+}
+
+async function autoSaveScore(qid, moveNext) {
+  const sheet = RV_SHEET, code = CUR_STUDENT;
+  const key = CUR_SESSION + ':' + code + ':' + qid;
+  if (SCORE_SAVING.has(key)) {
+    const ok = await SCORE_SAVING.get(key);
+    if (ok && moveNext && RV_SHEET === sheet && CUR_STUDENT === code) focusNextUnscored(qid);
+    return ok;
+  }
+  const task = saveScoreNow(qid, sheet, code);
+  SCORE_SAVING.set(key, task);
+  let ok = false;
+  try { ok = await task; }
+  finally { SCORE_SAVING.delete(key); }
+  if (ok && moveNext && RV_SHEET === sheet && CUR_STUDENT === code) focusNextUnscored(qid);
+  return ok;
+}
+
+async function saveScoreNow(qid, sheet, code) {
+  const input = $('#sc-' + qid);
+  if (!input || input.disabled) { toast('未作答题目固定为 0 分'); return false; }
+  const rawText = (input.value || '').trim();
+  if (!rawText) { toast('请先输入本题得分'); input.focus(); return false; }
+  const raw = Number(rawText);
+  if (!Number.isFinite(raw)) { toast('请输入有效分数'); input.focus(); return false; }
+
+  let score = roundScore1(raw);
+  if (score < 0) score = 0;
+  const max = Number(input.max);
+  if (Number.isFinite(max) && score > max) score = roundScore1(max);
+  input.value = fmtScore(score);
+  syncScoreVisual(qid, score);
+
+  const it = (sheet && sheet.items || []).find(x => x.questionId === qid);
+  if (it && it.score != null && Math.abs(Number(it.score) - score) < 0.05) {
+    return true;
+  }
+
+  setScoreStatus(qid, '保存中…');
+  const sessionId = CUR_SESSION;
+  try {
+    await api('/api/review/score', {
+      sessionId, code, questionId: qid, score, reason: '自动保存'
+    });
+    if (RV_SHEET !== sheet || CUR_STUDENT !== code) return true;
+    if (it) {
+      it.score = score;
+      it.pending = false;
+      it.operator = '手工评分';
+    }
+    setScoreStatus(qid, '手工评分 · 已保存');
+    if (RV_SHEET) RV_SHEET.reviewed = false;
+    renderReviewState();
+    return true;
+  } catch (e) {
+    if (RV_SHEET === sheet && CUR_STUDENT === code) {
+      setScoreStatus(qid, '保存失败');
+      toast('自动保存失败：' + e.message, 4000);
+      input.focus();
+    }
+    return false;
+  }
+}
+
+function syncScoreVisual(qid, score) {
+  const input = $('#sc-' + qid);
+  if (input) input.value = fmtScore(score);
+  const range = $('#rg-' + qid);
+  if (range) range.value = score;
+  const tag = $('#rgv-' + qid);
+  if (tag) tag.textContent = fmtScore(score) + ' 分';
+}
+
+function setScoreStatus(qid, text) {
+  const el = $('#op-' + qid);
+  if (el) el.textContent = text;
+}
+
+function focusNextUnscored(qid) {
+  const items = RV_SHEET && RV_SHEET.items || [];
+  const idx = items.findIndex(x => x.questionId === qid);
+  const after = idx >= 0 ? items.slice(idx + 1) : items;
+  const next = after.find(x => x.answered && x.score == null)
+    || items.find(x => x.answered && x.score == null);
+  if (next) {
+    const card = $('#qc-' + next.questionId);
+    const input = $('#sc-' + next.questionId);
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (input && !input.disabled) {
+      input.focus();
+      if (input.select) input.select();
+    }
+    return;
+  }
+  const submit = $('#btn-submit-review');
+  if (submit && !submit.disabled) {
+    submit.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    submit.focus();
+  }
+  toast('全部题目已给分，可以提交成绩', 3000);
+}
+function syncScoreFromRange(qid) {
+  const range = $('#rg-' + qid);
+  const input = $('#sc-' + qid);
+  if (!range || !input || input.disabled) return;
+  const v = roundScore1(range.value);
+  input.value = fmtScore(v);
+  const tag = $('#rgv-' + qid);
+  if (tag) tag.textContent = fmtScore(v) + ' 分';
+}
+
+function focusReviewQuestion(qid) {
+  const card = $('#qc-' + qid);
+  const input = $('#sc-' + qid);
+  if (card) {
+    card.classList.add('q-missing');
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  if (input && !input.disabled) {
+    input.focus();
+    if (input.select) input.select();
+  }
+}
+
+async function submitReview() {
+  if (!CUR_STUDENT || !RV_SHEET) { toast('请先选择考生答卷'); return; }
+  if (SCORE_SAVING.size > 0) {
+    await Promise.all([...SCORE_SAVING.values()].map(p => p.catch(() => false)));
+  }
+  const items = RV_SHEET.items || [];
+  const missing = [];
+  const pendingSaves = [];
+  items.forEach(it => {
+    if (!it.answered) return;
+    const input = $('#sc-' + it.questionId);
+    const rawText = input ? (input.value || '').trim() : '';
+    if (!rawText) { missing.push(it); return; }
+    const n = Number(rawText);
+    if (!Number.isFinite(n)) { missing.push(it); return; }
+    const score = roundScore1(n);
+    if (it.score == null || Math.abs(Number(it.score) - score) >= 0.05) {
+      pendingSaves.push({ qid: it.questionId, score });
+    }
+  });
+
+  if (missing.length > 0) {
+    $$('.q-card').forEach(x => x.classList.remove('q-missing'));
+    missing.forEach(it => { const c = $('#qc-' + it.questionId); if (c) c.classList.add('q-missing'); });
+    const labels = missing.map(it => `第${it.seq}题`).join('、');
+    toast(`还有 ${missing.length} 道作答题目未给分：${labels}`, 6000);
+    focusReviewQuestion(missing[0].questionId);
+    return;
+  }
+
+  try {
+    for (const p of pendingSaves) {
+      await api('/api/review/score', {
+        sessionId: CUR_SESSION, code: CUR_STUDENT, questionId: p.qid,
+        score: p.score, reason: '提交成绩时保存'
+      });
+    }
+    const d = await api('/api/review/submit', { sessionId: CUR_SESSION, code: CUR_STUDENT });
+    await openSheet(CUR_STUDENT, $$('.stu').find(x => x.dataset.code === CUR_STUDENT));
+    if (!d.reviewed) {
+      toast('仍有题目未给分，不能提交成绩', 5000);
+      return;
+    }
+    toast('已提交成绩');
+  } catch (e) {
+    toast('提交成绩失败：' + e.message, 5000);
+    await openSheet(CUR_STUDENT, $$('.stu').find(x => x.dataset.code === CUR_STUDENT));
+  }
+}
+
+/* ---------- 成绩 ---------- */
+async function loadScores() {
+  try {
+    await ensureExam();
+    const sid = Number(EXAM.sessionId || 0);
+    if (!sid) { toast('尚未初始化考试'); return; }
+    CUR_SESSION = sid;
+    const d = await api('/api/review/list?sessionId=' + sid, undefined, 'GET');
+    CUR_SESSION_PAPER = Number(d.paperId || 0);
+    const rows = (d.list || []).map(s => `<tr><td>${esc(s.Code)}</td><td>${esc(s.Name)}</td><td>${esc(s.Major || '')}</td><td>${esc(s.ClassName || '')}</td>
+      <td>${s.Submitted ? '已交卷' : '未交卷'}</td><td class="strong">${fmtScore(s.TotalScore)}</td>
+      <td>${s.Adjusted}</td><td class="hint">${esc(s.SubmitAt || '—')}</td></tr>`).join('');
+    $('#score-list').innerHTML = rows ? `<table><thead><tr><th>学号</th><th>姓名</th><th>专业</th><th>班级</th><th>状态</th><th>总分</th><th>改判次数</th><th>交卷时间</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">暂无数据</div>';
+  } catch (e) { toast('读取成绩失败：' + e.message, 3500); }
+}
+function exportScores() {
+  if (!EXAM.sessionId) { toast('尚未初始化考试'); return; }
+  window.open(`/api/export?sessionId=${EXAM.sessionId}&token=${TOKEN}`, '_blank');
+}
+
+const RESET_SCOPES = {
+  exam: { title: '重置考试', desc: '清空作答与成绩，考试回到未开始；保留试卷、题库和考生。' },
+  paper: { title: '重置试卷', desc: '删除试卷及其关联考试、答卷；保留题库和考生，试卷需要组卷。' },
+  students: { title: '重置考生名单', desc: '删除答卷和试卷，清空考生名单及班级；保留题库。' },
+  questions: { title: '重置题库', desc: '删除答卷和试卷，清空题库及题目文件夹；保留考生名单。' },
+  all: { title: '全部重置', desc: '清空系统全部数据并清除登录密码，不可恢复。' }
+};
+
+function renderResetPanel() {
+  const box = $('#reset-list');
+  if (!box) return;
+  box.innerHTML = Object.entries(RESET_SCOPES).map(([scope, info]) => `<div class="reset-row">
+    <div class="reset-row-main"><b>${info.title}</b><span class="hint">${info.desc}</span></div>
+    <button class="btn ${scope === 'all' ? 'danger' : ''}" data-reset-scope="${scope}">${scope === 'all' ? '全部重置' : '重置'}</button>
+  </div>`).join('');
+  box.querySelectorAll('[data-reset-scope]').forEach(btn => {
+    btn.onclick = () => doResetScope(btn.dataset.resetScope);
+  });
+}
+
+async function doResetScope(scope) {
+  const info = RESET_SCOPES[scope];
+  if (!info) return;
+  if (scope === 'all') {
+    const input = prompt('全部重置将清空所有数据并清除密码。输入“全部重置”确认：');
+    if (input !== '全部重置') { toast('已取消重置'); return; }
+  } else if (!confirm(`确定${info.title}？此操作不可恢复。`)) {
+    return;
+  }
+  try {
+    const d = await api('/api/system/reset', { scope });
+    EXAM_PROMISE = null;
+    CUR_SESSION = 0; CUR_PAPER = 0; CUR_SESSION_PAPER = 0;
+    EXAM = { paperId: 0, sessionId: 0, paperName: '', sessionName: '', paperStatus: '', sessionStatus: '', students: 0, submitted: 0 };
+    if (d.needsSetup) {
+      TOKEN = '';
+      showLogin();
+      checkAuthState();
+      alert('已全部重置，请重新设置密码。');
+      return;
+    }
+    await loadOverview();
+    toast(info.title + '完成');
+  } catch (e) { toast(e.message, 3500); }
+}
+
+/* ---------- 初始化 ---------- */
+function init() {
+  renderResetPanel();
+  go('overview');
+  $$('.nav-item').forEach(n => n.onclick = () => go(n.dataset.page));
+  $('#lg-btn').onclick = doLogin;
+  $('#lg-pwd').onkeydown = e => { if (e.key === 'Enter') doLogin(); };
+  $('#btn-new-q').onclick = newQuestionForm;
+  $('#btn-new-folder').onclick = () => newFolderForm();
+  $('#q-all').onchange = e => {
+    const on = e.target.checked;
+    Q_SELECTED.clear();
+    $('#q-list').querySelectorAll('.q-chk').forEach(chk => { chk.checked = on; if (on) Q_SELECTED.add(Number(chk.dataset.id)); });
+    $('#q-selected').textContent = on ? `已选 ${Q_SELECTED.size} 题` : '未选择题目';
+  };
+  $('#btn-q-move').onclick = moveQuestions;
+  $('#btn-q-del').onclick = () => deleteQuestions();
+  $('#btn-q-restore').onclick = () => restoreQuestions();
+  $('#btn-q-purge').onclick = () => purgeQuestions();
+  $('#chip-q-trash').onclick = toggleQTrash;
+  $('#btn-import-q').onclick = () => { $('#q-file').value = ''; $('#q-file').click(); };
+  $('#q-file').onchange = doImportQuestions;
+  $('#btn-template').onclick = downloadTemplate;
+  $('#btn-q-search').onclick = doQuestionSearch;
+  $('#q-keyword').onkeydown = e => { if (e.key === 'Enter') doQuestionSearch(); };
+  $('#btn-import-stu').onclick = importStudentForm;
+  $('#stu-file').onchange = doImportStudents;
+  $('#btn-stu-template').onclick = downloadStudentTemplate;
+  $('#btn-new-class').onclick = newClassForm;
+  $('#stu-all').onchange = e => {
+    const on = e.target.checked;
+    STU_SELECTED.clear();
+    $('#stu-list').querySelectorAll('.stu-chk').forEach(chk => { chk.checked = on; if (on) STU_SELECTED.add(Number(chk.dataset.id)); });
+    $('#stu-selected').textContent = on ? `已选 ${STU_SELECTED.size} 人` : '未选择考生';
+  };
+  $('#btn-transfer').onclick = transferForm;
+  $('#btn-del-sel').onclick = () => STU_SELECTED.size ? delStudent([...STU_SELECTED]) : toast('请先勾选考生');
+  $('#btn-restore-sel').onclick = () => STU_SELECTED.size ? restoreStudent([...STU_SELECTED]) : toast('请先勾选考生');
+  $('#btn-purge-sel').onclick = () => STU_SELECTED.size ? purgeStudent([...STU_SELECTED]) : toast('请先勾选考生');
+  document.querySelectorAll('.chip[data-trash]').forEach(chip => {
+    chip.onclick = () => {
+      document.querySelectorAll('.chip[data-trash]').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      STU_TRASH = chip.dataset.trash === '1';
+      loadStudents();
+    };
+  });
+  $('#q-filters').onclick = e => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    $('#q-filters').querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+    b.classList.add('active');
+    loadQuestions(b.dataset.type);
+  };
+  $('#btn-compose-paper').onclick = startCompose;
+  $('#btn-edit-paper').onclick = () => editPaper(EXAM.paperId || CUR_PAPER);
+  $('#btn-export-package').onclick = exportPackage;
+  $('#btn-export-paper').onclick = () => openPaperExportDialog();
+  $('#btn-refresh-exam').onclick = loadExamPanel;
+  $('#btn-gen-code').onclick = () => genCode(EXAM.sessionId);
+  $('#btn-refresh-mon').onclick = () => monitor(EXAM.sessionId, $('#mon-title').textContent.replace('（#' + CUR_SESSION + '）', ''));
+  $('#btn-verify').onclick = doVerify;
+  $('#btn-archive').onclick = doArchive;
+  $('#btn-clear').onclick = doClear;
+  $('#btn-load-review').onclick = loadReview;
+  $('#btn-load-scores').onclick = loadScores;
+  $('#btn-export').onclick = exportScores;
+  $('#modal-close').onclick = closeModal;
+}
+
+function bindLogin() {
+  $('#lg-btn').onclick = doLogin;
+  $('#lg-pwd').onkeydown = e => { if (e.key === 'Enter') doLogin(); };
+  $('#lg-setup-btn').onclick = setupPassword;
+  $('#lg-new-pwd2').onkeydown = e => { if (e.key === 'Enter') setupPassword(); };
+  $('#modal-close').onclick = closeModal;
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  bindLogin();
+  localStorage.removeItem('exam_token');
+  TOKEN = '';
+  showLogin();
+  checkAuthState();
+});
+

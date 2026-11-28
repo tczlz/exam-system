@@ -1,0 +1,21 @@
+# 构建产物
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# 运行数据与备份
+*.db
+*.db-shm
+*.db-wal
+*.bak
+数据/
+测试/
+发布/
+截图/
+
+# 日志与临时文件
+*.log
+*.tmp
+*.cache

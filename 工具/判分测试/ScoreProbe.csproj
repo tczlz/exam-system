@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>ScoreProbe</AssemblyName>
+    <RootNamespace>ScoreProbe</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="ExamSystem.Server">
+      <HintPath>..\..\服务端\bin\Debug\ExamSystem.Server.exe</HintPath>
+    </Reference>
+    <Reference Include="ExamSystem.Common">
+      <HintPath>..\..\共享\bin\Debug\ExamSystem.Common.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

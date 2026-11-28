@@ -1,0 +1,291 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using ExamSystem.Common;
+
+namespace ExamSystem.Server
+{
+    public class Config
+    {
+        public int Port = 8080;
+        public string DataRoot;
+        public string BackupRoot;
+        public string DbConn;
+        public string BakConn;
+        public string ServerIp = "";
+        public int SnapshotIntervalMinutes = 5;
+    }
+
+    public class TokenInfo
+    {
+        public string Role;
+        public int StudentId;
+        public int SessionId;
+        public string StudentCode;
+        public string Name;
+        public DateTime Expire = DateTime.Now.AddHours(12);
+    }
+
+    public static class Auth
+    {
+        private static readonly Dictionary<string, TokenInfo> _tokens = new Dictionary<string, TokenInfo>();
+        private static readonly object _lock = new object();
+
+        public static string Issue(TokenInfo t)
+        {
+            var token = Guid.NewGuid().ToString("N");
+            lock (_lock)
+            {
+                Cleanup();
+                _tokens[token] = t;
+            }
+            return token;
+        }
+
+        public static TokenInfo Get(HttpListenerContext ctx)
+        {
+            string token = ctx.Request.Headers["X-Token"];
+            if (string.IsNullOrEmpty(token)) token = ctx.Request.QueryString["token"];
+            if (string.IsNullOrEmpty(token)) return null;
+            lock (_lock)
+            {
+                TokenInfo t;
+                if (!_tokens.TryGetValue(token, out t)) return null;
+                if (t.Expire < DateTime.Now) { _tokens.Remove(token); return null; }
+                return t;
+            }
+        }
+
+        /// <summary>系统重置后让所有教师/学生令牌立即失效</summary>
+        public static void Clear()
+        {
+            lock (_lock) _tokens.Clear();
+        }
+
+        private static void Cleanup()
+        {
+            var dead = new List<string>();
+            foreach (var kv in _tokens) if (kv.Value.Expire < DateTime.Now) dead.Add(kv.Key);
+            foreach (var k in dead) _tokens.Remove(k);
+        }
+    }
+
+    public static class Program
+    {
+        public static Config Cfg;
+        private static HttpListener _listener;
+
+        public static void Main(string[] args)
+        {
+            NativeBootstrap.Prepare();
+            Console.OutputEncoding = Encoding.UTF8;
+            Cfg = LoadConfig();
+            Console.WriteLine("数据目录: " + Cfg.DataRoot);
+            Console.WriteLine("备份目录: " + Cfg.BackupRoot);
+            Directory.CreateDirectory(Cfg.DataRoot);
+            Directory.CreateDirectory(Cfg.BackupRoot);
+
+            Console.WriteLine("初始化数据库...");
+            Db.Init(Cfg.DbConn, Cfg.BakConn);
+            using (var c = Db.OpenMain()) Db.SeedTeacher(c);
+            Console.WriteLine("数据库就绪: " + Db.MainDb + " / 备份副本: " + Db.BakDb);
+
+            StartListener();
+
+            var ticker = new Thread(TickerLoop) { IsBackground = true };
+            ticker.Start();
+            var snapshot = new Thread(SnapshotLoop) { IsBackground = true };
+            snapshot.Start();
+
+            Console.WriteLine();
+            Console.WriteLine("================ 服务已启动 ================");
+            Console.WriteLine("本机地址: " + ExamCode.GetLocalIp() + ":" + Cfg.Port);
+            Console.WriteLine("教师端:   http://localhost:" + Cfg.Port + "/");
+            Console.WriteLine("教师登录: 首次使用设置密码，之后仅输入密码登录");
+            Console.WriteLine("按 Ctrl+C 退出");
+            Console.WriteLine("===========================================");
+            Thread.Sleep(Timeout.Infinite);
+        }
+
+        private static Config LoadConfig()
+        {
+            var exeDir = AppDomain.CurrentDomain.BaseDirectory;
+            var path = Path.Combine(exeDir, "config.json");
+            Config cfg;
+            if (File.Exists(path))
+            {
+                cfg = Conv.Json.Deserialize<Config>(File.ReadAllText(path, Encoding.UTF8));
+            }
+            else
+            {
+                cfg = new Config();
+                cfg.DataRoot = Path.Combine(exeDir, "数据");
+                cfg.BackupRoot = Path.Combine(exeDir, "备份");
+                cfg.DbConn = SqliteConn(cfg.DataRoot, "ExamSystem.db");
+                cfg.BakConn = SqliteConn(cfg.DataRoot, "ExamSystem_Bak.db");
+                File.WriteAllText(path, Conv.Json.Serialize(cfg), Encoding.UTF8);
+            }
+            if (string.IsNullOrEmpty(cfg.DataRoot)) cfg.DataRoot = Path.Combine(exeDir, "数据");
+            if (string.IsNullOrEmpty(cfg.BackupRoot)) cfg.BackupRoot = Path.Combine(exeDir, "备份");
+            // 旧版本可能留下 LocalDB 连接串；单文件版一律切到 DataRoot 下的 SQLite 文件。
+            if (string.IsNullOrEmpty(cfg.DbConn) || cfg.DbConn.IndexOf("LocalDB", StringComparison.OrdinalIgnoreCase) >= 0 || cfg.DbConn.IndexOf("Initial Catalog", StringComparison.OrdinalIgnoreCase) >= 0)
+                cfg.DbConn = SqliteConn(cfg.DataRoot, "ExamSystem.db");
+            if (string.IsNullOrEmpty(cfg.BakConn) || cfg.BakConn.IndexOf("LocalDB", StringComparison.OrdinalIgnoreCase) >= 0 || cfg.BakConn.IndexOf("Initial Catalog", StringComparison.OrdinalIgnoreCase) >= 0)
+                cfg.BakConn = SqliteConn(cfg.DataRoot, "ExamSystem_Bak.db");
+            return cfg;
+        }
+
+        private static string SqliteConn(string dataRoot, string fileName)
+        {
+            var db = Path.Combine(dataRoot, fileName);
+            return "Data Source=" + db + ";Version=3;Journal Mode=WAL;Synchronous=Normal;";
+        }
+
+        private static void StartListener()
+        {
+            // 依次尝试：通配（需管理员或 urlacl）→ 回环多前缀 → 单前缀
+            var plans = new List<string[]>
+            {
+                new[] { "http://+:" + Cfg.Port + "/" },
+                new[] { "http://localhost:" + Cfg.Port + "/", "http://127.0.0.1:" + Cfg.Port + "/", "http://[::1]:" + Cfg.Port + "/" },
+                new[] { "http://localhost:" + Cfg.Port + "/" }
+            };
+            Exception last = null;
+            foreach (var prefixes in plans)
+            {
+                HttpListener attempt = null;
+                try
+                {
+                    attempt = new HttpListener();
+                    foreach (var p in prefixes) attempt.Prefixes.Add(p);
+                    attempt.Start();
+                    _listener = attempt;
+                    Console.WriteLine("监听: " + string.Join("  ", prefixes));
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    try { if (attempt != null) attempt.Close(); } catch { }
+                }
+            }
+            if (_listener == null || !_listener.IsListening)
+            {
+                Console.WriteLine("监听失败: " + (last == null ? "未知" : last.Message));
+                Console.WriteLine("请以管理员身份运行，或执行: netsh http add urlacl url=http://+:" + Cfg.Port + "/ user=Everyone");
+                return;
+            }
+            var th = new Thread(() =>
+            {
+                while (_listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = _listener.GetContext(); } catch { break; }
+                    ThreadPool.QueueUserWorkItem(_ => Serve(ctx));
+                }
+            }) { IsBackground = true };
+            th.Start();
+        }
+
+        private static void Serve(HttpListenerContext ctx)
+        {
+            try
+            {
+                var path = (ctx.Request.Url.AbsolutePath ?? "/").ToLowerInvariant();
+                if (path.StartsWith("/api/")) Api.Handle(ctx);
+                else
+                {
+                    if (path == "/") path = "/index.html";
+                    Static(ctx, path);
+                }
+            }
+            catch (Exception ex)
+            {
+                Db.Log("请求异常 " + ctx.Request.Url + " : " + ex);
+                try { Api.Fail(ctx, "服务器内部错误: " + ex.Message, 500); } catch { }
+            }
+        }
+
+        private static void Static(HttpListenerContext ctx, string path)
+        {
+            // 静态资源已嵌入 exe：www/index.html、app.js、style.css 与模板文件。
+            // 模板子目录按文件名访问，避免依赖外部 www 目录。
+            var name = Path.GetFileName(path);
+            if (string.IsNullOrEmpty(name)) name = "index.html";
+            var ext = Path.GetExtension(name).ToLowerInvariant();
+            string ct = "application/octet-stream";
+            switch (ext)
+            {
+                case ".html": ct = "text/html; charset=utf-8"; break;
+                case ".js": ct = "application/javascript; charset=utf-8"; break;
+                case ".css": ct = "text/css; charset=utf-8"; break;
+                case ".json": ct = "application/json; charset=utf-8"; break;
+                case ".png": ct = "image/png"; break;
+                case ".jpg":
+                case ".jpeg": ct = "image/jpeg"; break;
+                case ".svg": ct = "image/svg+xml"; break;
+                case ".xls": ct = "application/vnd.ms-excel"; break;
+                case ".xlsx": ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; break;
+            }
+            using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("www/" + name))
+            {
+                if (s == null) { ctx.Response.StatusCode = 404; ctx.Response.Close(); return; }
+                var bytes = new byte[s.Length];
+                s.Read(bytes, 0, bytes.Length);
+                ctx.Response.ContentType = ct;
+                ctx.Response.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate";
+                ctx.Response.Headers["Pragma"] = "no-cache";
+                ctx.Response.ContentLength64 = bytes.Length;
+                ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                ctx.Response.Close();
+            }
+        }
+
+        /// <summary>后台巡检：到时自动开考、到点自动收卷</summary>
+        private static void TickerLoop()
+        {
+            while (true)
+            {
+                try
+                {
+                    var now = DateTime.Now;
+                    var list = Db.Query("SELECT Id,Status,StartAt,EndAt FROM Sessions WHERE Status IN ('scheduled','running')");
+                    foreach (var row in list)
+                    {
+                        int id = Db.Val<int>(row, "Id");
+                        string st = Db.Val<string>(row, "Status");
+                        if (st == "scheduled")
+                        {
+                            var startAt = DateTime.Parse(Db.Val<string>(row, "StartAt"));
+                            if (startAt <= now) Api.StartSession(id);
+                        }
+                        else
+                        {
+                            string endAtS = Db.Val<string>(row, "EndAt");
+                            if (!string.IsNullOrEmpty(endAtS) && DateTime.Parse(endAtS) <= now) Api.FinishSession(id);
+                        }
+                    }
+                }
+                catch (Exception ex) { Db.Log("巡检异常: " + ex.Message); }
+                Thread.Sleep(3000);
+            }
+        }
+
+        private static void SnapshotLoop()
+        {
+            while (true)
+            {
+                try
+                {
+                    BackupSvc.DbSnapshot("", DateTime.Now.ToString("yyyyMMdd_HHmm"));
+                }
+                catch (Exception ex) { Db.Log("定时快照异常: " + ex.Message); }
+                Thread.Sleep(Math.Max(1, Cfg.SnapshotIntervalMinutes) * 60000);
+            }
+        }
+    }
+}

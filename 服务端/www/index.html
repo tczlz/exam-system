@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>考试系统 · 教师端</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- 登录 -->
+<div id="login" class="login-wrap">
+  <div class="login-card">
+    <div class="login-brand">
+      <div class="brand-mark">考</div>
+      <div>
+        <div class="brand-name">线上考试系统</div>
+        <div class="brand-sub">教师端 · 局域网单机部署</div>
+      </div>
+    </div>
+
+    <div id="login-setup" class="hidden">
+      <div class="login-note">
+        <b>首次使用，请设置密码</b><br>
+        不设置将无法登录。
+      </div>
+      <label>设置密码</label>
+      <input id="lg-new-pwd" type="password" autocomplete="new-password" placeholder="至少 6 位">
+      <label>确认密码</label>
+      <input id="lg-new-pwd2" type="password" autocomplete="new-password" placeholder="再次输入密码">
+      <button id="lg-setup-btn" class="btn primary block">设置密码并进入</button>
+    </div>
+
+    <div id="login-normal" class="hidden">
+      <label>密码</label>
+      <input id="lg-pwd" type="password" autocomplete="current-password">
+      <button id="lg-btn" class="btn primary block">登 录</button>
+    </div>
+
+    <div id="lg-msg" class="login-msg"></div>
+  </div>
+</div>
+
+<!-- 主体 -->
+<div id="app" class="app hidden">
+  <aside class="sidebar">
+    <div class="side-logo"><span class="brand-mark small">考</span><span>考试系统</span></div>
+    <nav class="nav">
+      <a class="nav-item active" data-page="overview">概览</a>
+      <a class="nav-item" data-page="questions">题库</a>
+      <a class="nav-item" data-page="students">考生</a>
+      <a class="nav-item" data-page="compose">试卷</a>
+      <a class="nav-item" data-page="sessions">考试</a>
+      <a class="nav-item" data-page="review">阅卷</a>
+      <a class="nav-item" data-page="scores">成绩</a>
+    </nav>
+    <div class="side-foot" id="side-foot"></div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="crumb" id="crumb">概览</div>
+      <div class="top-right">
+        <span class="server" id="server-info"></span>
+        <span class="avatar" id="avatar">管</span>
+      </div>
+    </header>
+
+    <div class="content">
+      <!-- 概览 -->
+      <section id="page-overview" class="page">
+        <div class="stat-row" id="stats"></div>
+        <div class="card">
+          <div class="card-head"><h2>当前考试</h2></div>
+          <div id="exam-summary"></div>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <div class="card-head"><h2>系统重置</h2></div>
+          <div id="reset-list" class="reset-list"></div>
+        </div>
+      </section>
+
+      <!-- 题库 -->
+      <section id="page-questions" class="page hidden">
+        <div class="stu-layout">
+          <aside class="class-panel card" id="q-folder-panel">
+            <div class="class-head">
+              <h3>题库目录</h3>
+              <button class="btn mini primary" id="btn-new-folder">新建文件夹</button>
+            </div>
+            <div id="folder-tree" class="class-list"></div>
+            <div class="class-foot hint">删除后进回收站，可恢复。</div>
+          </aside>
+
+          <div class="card stu-main">
+            <div class="card-head">
+              <h2 id="q-title">全部题目</h2>
+              <span class="hint" id="q-count"></span>
+              <div class="filters" id="q-filters">
+                <button class="chip active" data-type="">全部</button>
+                <button class="chip" data-type="single">单选</button>
+                <button class="chip" data-type="multi">多选</button>
+                <button class="chip" data-type="fill">填空</button>
+                <button class="chip" data-type="judge">判断</button>
+                <button class="chip" data-type="term">名词解释</button>
+                <button class="chip" data-type="short">简答题</button>
+                <button class="chip" data-type="essay">论述</button>
+                <button class="chip" data-type="solution">解答</button>
+                <button class="chip" data-type="calc">计算</button>
+              </div>
+              <div class="q-sort">
+                <label for="q-sort">排序</label>
+                <select id="q-sort" onchange="setQuestionSort(this.value)">
+                  <option value="default">默认顺序</option>
+                  <option value="type_asc">题型升序</option>
+                  <option value="type_desc">题型降序</option>
+                  <option value="use_desc">使用次数多→少</option>
+                  <option value="use_asc">使用次数少→多</option>
+                </select>
+              </div>
+              <button class="btn" id="btn-import-q">批量导入</button>
+              <button class="btn" id="btn-template">下载模板</button>
+              <div class="q-search">
+                <input id="q-keyword" placeholder="搜索题干">
+                <button class="btn" id="btn-q-search">搜索</button>
+              </div>
+              <button class="btn primary" id="btn-new-q">新增题目</button>
+              <input type="file" id="q-file" accept=".xls,.xlsx" style="display:none">
+            </div>
+
+            <div class="bulk-bar">
+              <label class="chk"><input type="checkbox" id="q-all"> 全选</label>
+              <span class="hint" id="q-selected">未选择题目</span>
+              <span class="bulk-actions" id="bulk-q-normal">
+                <button class="btn mini" id="btn-q-move">移动到文件夹</button>
+                <button class="btn mini" id="btn-q-del">删除</button>
+              </span>
+              <span class="bulk-actions hidden" id="bulk-q-trash">
+                <button class="btn mini" id="btn-q-restore">恢复</button>
+                <button class="btn mini danger" id="btn-q-purge">彻底删除</button>
+              </span>
+              <button class="chip" id="chip-q-trash" style="margin-left:auto">回收站</button>
+            </div>
+
+            <div id="trash-folders" class="trash-folders hidden">
+              <div class="trash-head">已删除的文件夹 <span class="hint">恢复后回到原位置</span></div>
+              <div id="trash-folder-list"></div>
+            </div>
+
+            <div id="q-list" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 考生 -->
+      <section id="page-students" class="page hidden">
+        <div class="stu-layout">
+          <aside class="class-panel card">
+            <div class="class-head">
+              <h3>班级</h3>
+              <button class="btn mini primary" id="btn-new-class">新建班级</button>
+            </div>
+            <div id="class-list" class="class-list"></div>
+            <div class="class-foot hint">“未分班”用于未归班考生。</div>
+          </aside>
+
+          <div class="card stu-main">
+            <div class="card-head">
+              <h2 id="stu-title">全部考生</h2>
+              <span class="hint" id="stu-count"></span>
+              <div class="filters">
+                <button class="chip active" data-trash="0" id="chip-active">在册</button>
+                <button class="chip" data-trash="1" id="chip-trash">回收站</button>
+              </div>
+              <button class="btn" id="btn-import-stu">导入考生</button>
+              <button class="btn" id="btn-stu-template">下载模板</button>
+              <input type="file" id="stu-file" accept=".xlsx,.xls" style="display:none">
+            </div>
+
+            <div class="bulk-bar">
+              <label class="chk"><input type="checkbox" id="stu-all"> 全选</label>
+              <span class="hint" id="stu-selected">未选择考生</span>
+              <span class="bulk-actions" id="bulk-stu-normal">
+                <button class="btn mini" id="btn-transfer">转移到班级</button>
+                <button class="btn mini" id="btn-del-sel">删除</button>
+              </span>
+              <span class="bulk-actions hidden" id="bulk-stu-trash">
+                <button class="btn mini" id="btn-restore-sel">恢复</button>
+                <button class="btn mini danger" id="btn-purge-sel">彻底删除</button>
+              </span>
+            </div>
+
+            <div id="stu-list" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 试卷 -->
+      <section id="page-compose" class="page hidden">
+        <div class="card">
+          <div class="card-head">
+            <h2>本次考试试卷</h2>
+            <div class="btn-row">
+              <button class="btn primary" id="btn-compose-paper">组卷</button>
+              <button class="btn" id="btn-edit-paper">查看 / 编辑结构</button>
+              <select id="package-format" aria-label="资料包文件格式" title="资料包文件格式">
+                <option value="docx">Word</option>
+                <option value="pdf">PDF</option>
+              </select>
+              <button class="btn primary" id="btn-export-package">导出资料包</button>
+              <button class="btn" id="btn-export-paper">导出考生答卷</button>
+              <span class="hint" id="compose-review-hint"></span>
+            </div>
+          </div>
+          <div id="single-paper"></div>
+        </div>
+      </section>
+
+      <!-- 考试 -->
+      <section id="page-sessions" class="page hidden">
+        <div class="card">
+          <div class="card-head">
+            <h2>本次考试</h2>
+            <div class="btn-row">
+              <button class="btn" id="btn-refresh-exam">刷新</button>
+              <button class="btn" id="btn-gen-code">考试码</button>
+            </div>
+          </div>
+          <div id="exam-panel"></div>
+        </div>
+
+        <div class="card hidden" id="monitor-card">
+          <div class="card-head"><h2>监考 · <span id="mon-title"></span></h2>
+            <div class="btn-row">
+              <button class="btn" id="btn-refresh-mon">刷新</button>
+              <button class="btn" id="btn-verify">三方校验</button>
+              <button class="btn" id="btn-archive">归档</button>
+              <button class="btn danger" id="btn-clear">下发清除</button>
+            </div>
+          </div>
+          <div id="monitor-list" class="table-wrap"></div>
+          <div id="verify-box" class="verify-box"></div>
+        </div>
+      </section>
+
+      <!-- 阅卷 -->
+      <section id="page-review" class="page hidden">
+        <div class="card">
+          <div class="card-head"><h2>阅卷</h2>
+            <button class="btn" id="btn-load-review">刷新</button>
+          </div>
+          <div id="rv-grading" style="margin-bottom:12px"></div>
+          <div id="rv-reviewer" style="margin-bottom:12px"></div>
+          <div class="review-layout">
+            <div class="review-left"><div id="rv-students" class="student-list"></div></div>
+            <div class="review-right" id="rv-sheet"><div class="empty">选择左侧考生查看答卷</div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 成绩 -->
+      <section id="page-scores" class="page hidden">
+        <div class="card">
+          <div class="card-head"><h2>成绩</h2>
+            <button class="btn" id="btn-load-scores">刷新</button>
+            <button class="btn primary" id="btn-export">导出成绩</button>
+          </div>
+          <div id="score-list" class="table-wrap"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div id="modal" class="modal-mask hidden">
+  <div class="modal">
+    <div class="modal-head"><h3 id="modal-title">提示</h3><button class="modal-x" id="modal-close">×</button></div>
+    <div class="modal-body" id="modal-body"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
