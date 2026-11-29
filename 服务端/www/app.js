@@ -169,7 +169,7 @@ function go(page) {
   $$('.page').forEach(p => p.classList.add('hidden'));
   $('#page-' + page).classList.remove('hidden');
   $$('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.page === page));
-  const names = { overview: '概览', questions: '题库', students: '考生', compose: '试卷', sessions: '考试', review: '阅卷', scores: '成绩', network: '网络' };
+  const names = { overview: '概览', questions: '题库', students: '考生', compose: '试卷', sessions: '考试', review: '阅卷', scores: '成绩', network: '设置' };
   $('#crumb').textContent = names[page];
   $('#btn-archive-center').style.visibility = page === 'overview' ? 'visible' : 'hidden';
   if (page === 'overview') loadOverview();

@@ -59,7 +59,7 @@
       <a class="nav-item" data-page="sessions" data-short="考" title="考试"><span class="nav-label">考试</span><span class="nav-short">考</span></a>
       <a class="nav-item" data-page="review" data-short="阅" title="阅卷"><span class="nav-label">阅卷</span><span class="nav-short">阅</span></a>
       <a class="nav-item" data-page="scores" data-short="绩" title="成绩"><span class="nav-label">成绩</span><span class="nav-short">绩</span></a>
-      <a class="nav-item" data-page="network" data-short="网" title="网络"><span class="nav-label">网络</span><span class="nav-short">网</span></a>
+      <a class="nav-item" data-page="network" data-short="设" title="设置"><span class="nav-label">设置</span><span class="nav-short">设</span></a>
     </nav>
     <div class="side-foot" id="side-foot"></div>
   </aside>
@@ -79,10 +79,6 @@
         <div class="card">
           <div class="card-head"><h2>当前考试</h2></div>
           <div id="exam-summary"></div>
-        </div>
-        <div class="card" style="margin-top:14px">
-          <div class="card-head"><h2>系统重置</h2></div>
-          <div id="reset-list" class="reset-list"></div>
         </div>
       </section>
 
@@ -278,7 +274,7 @@
         </div>
       </section>
 
-      <!-- 网络 -->
+      <!-- 设置 -->
       <section id="page-network" class="page hidden">
         <div class="card">
           <div class="card-head">
@@ -296,6 +292,11 @@
             <label class="net-check"><input type="checkbox" id="net-refresh-codes"> 同时重新生成未开始场次的考试码</label>
             <button class="btn primary" id="btn-net-save">保存并应用</button>
           </div>
+        </div>
+
+        <div class="card" style="margin-top:14px">
+          <div class="card-head"><h2>系统重置</h2></div>
+          <div id="reset-list" class="reset-list"></div>
         </div>
       </section>
     </div>
