@@ -6,6 +6,7 @@
     <LangVersion>7.3</LangVersion>
     <AssemblyName>ExamSystem.Server</AssemblyName>
     <RootNamespace>ExamSystem.Server</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <Prefer32Bit>false</Prefer32Bit>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>

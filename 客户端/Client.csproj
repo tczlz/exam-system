@@ -9,8 +9,14 @@
     <AssemblyName>ExamSystem.Client</AssemblyName>
     <RootNamespace>ExamSystem.Client</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="app.ico" />
+    <Resource Include="app-64.png" />
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Include="..\共享\ExamCode.cs" Link="Common\ExamCode.cs" />
