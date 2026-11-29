@@ -179,16 +179,53 @@ namespace ExamSystem.Server
         {
             int classId = Qi(ctx, "classId", -2);   // -2=全部，-1=未分班，>0=指定班级
             int deleted = Qi(ctx, "deleted", 0);
+            string keyword = Qs(ctx, "keyword", "").Trim();
             var conds = new List<string>();
+            var args = new List<object>();
             conds.Add(deleted == 1 ? "s.Status='deleted'" : "s.Status='active'");
             if (classId == -1) conds.Add("(s.ClassId IS NULL OR s.ClassId NOT IN (SELECT Id FROM Classes WHERE Status<>'deleted'))");
             else if (classId > 0) conds.Add("s.ClassId=" + classId);
+            if (keyword.Length > 0)
+            {
+                conds.Add("(s.Code LIKE @p0 OR s.Name LIKE @p0 OR IFNULL(s.Major,'') LIKE @p0 OR IFNULL(s.ClassName,'') LIKE @p0 OR IFNULL(c.Name,'') LIKE @p0)");
+                args.Add("%" + keyword + "%");
+            }
 
             var rows = Db.Query(@"SELECT s.Id,s.Code,s.Name,s.Major,s.ClassName,s.ClassId,s.Pwd,s.Status,
                 CONVERT(NVARCHAR(20),s.DeletedAt,120) DeletedAt,c.Name SysClass
                 FROM Students s LEFT JOIN Classes c ON c.Id=s.ClassId
-                WHERE " + string.Join(" AND ", conds.ToArray()) + " ORDER BY s.Code");
+                WHERE " + string.Join(" AND ", conds.ToArray()) + " ORDER BY s.Code", args.ToArray());
             Ok(ctx, new Dictionary<string, object> { { "list", rows }, { "total", rows.Count } });
+        }
+
+        /// <summary>新增单个考生</summary>
+        private static void StudentCreate(HttpListenerContext ctx)
+        {
+            var b = Body(ctx);
+            var code = Conv.Get<string>(b, "code", "").Trim();
+            var name = Conv.Get<string>(b, "name", "").Trim();
+            if (code.Length == 0) { Fail(ctx, "学号不能为空"); return; }
+            if (name.Length == 0) { Fail(ctx, "姓名不能为空"); return; }
+            var dup = Db.Query("SELECT COUNT(1) n FROM Students WHERE Code=@p0", code);
+            if (Convert.ToInt32(dup[0]["n"]) > 0) { Fail(ctx, "该学号已存在（含回收站中的考生）"); return; }
+
+            int classId = Conv.Get<int>(b, "classId", 0);
+            string className = null;
+            if (classId > 0)
+            {
+                var classes = Db.Query("SELECT Name FROM Classes WHERE Id=@p0 AND Status='active'", classId);
+                if (classes.Count == 0) { Fail(ctx, "所选班级不存在或已停用"); return; }
+                className = Db.Val<string>(classes[0], "Name");
+            }
+
+            var pwd = Conv.Get<string>(b, "pwd", "").Trim();
+            if (pwd.Length == 0) pwd = code;
+            var major = Conv.Get<string>(b, "major", "").Trim();
+            Db.ExecBoth("INSERT INTO Students(Code,Name,Major,ClassName,ClassId,Pwd,Status) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,'active')",
+                code, name, major.Length > 0 ? (object)major : null, className,
+                classId > 0 ? (object)classId : DBNull.Value, pwd);
+            Db.Log("新增考生 " + code);
+            Ok(ctx, null);
         }
 
         private static void StudentUpdate(HttpListenerContext ctx)

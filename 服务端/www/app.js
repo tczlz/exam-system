@@ -173,8 +173,8 @@ function go(page) {
   $('#crumb').textContent = names[page];
   $('#btn-archive-center').style.visibility = page === 'overview' ? 'visible' : 'hidden';
   if (page === 'overview') loadOverview();
-  if (page === 'questions') { loadFolders(); loadQuestions(); }
-  if (page === 'students') { loadClassPanel(); loadStudents(); }
+  if (page === 'questions') { refreshQuestionPage(); }
+  if (page === 'students') { refreshStudentPage(); }
   if (page === 'compose') loadSinglePaper();
   if (page === 'sessions') loadExamPanel();
   if (page === 'review') loadReview();
@@ -768,6 +768,11 @@ async function loadQuestions(type = Q_TYPE) {
   });
 }
 
+async function refreshQuestionPage() {
+  await loadFolders();
+  await loadQuestions();
+}
+
 function answerText(q) {
   const a = q.answer || {};
   if (a.keys) return a.keys.join('、');
@@ -789,14 +794,14 @@ async function deleteQuestions(one) {
   if (!ids.length) { toast('请先勾选题目'); return; }
   if (!confirm(`将 ${ids.length} 道题移入回收站？`)) return;
   await api('/api/q/delete', { ids });
-  toast('已移入回收站'); Q_SELECTED.clear(); loadFolders(); loadQuestions();
+  toast('已移入回收站'); Q_SELECTED.clear(); await refreshQuestionPage();
 }
 
 async function restoreQuestions(one) {
   const ids = selectedQIds(one);
   if (!ids.length) { toast('请先勾选题目'); return; }
   await api('/api/q/restore', { ids });
-  toast('已恢复'); Q_SELECTED.clear(); loadFolders(); loadQuestions();
+  toast('已恢复'); Q_SELECTED.clear(); await refreshQuestionPage();
 }
 
 async function purgeQuestions(one) {
@@ -805,7 +810,7 @@ async function purgeQuestions(one) {
   if (!confirm(`彻底删除 ${ids.length} 道题？删除后无法恢复。`)) return;
   try {
     await api('/api/q/purge', { ids });
-    toast('已彻底删除'); Q_SELECTED.clear(); loadFolders(); loadQuestions();
+    toast('已彻底删除'); Q_SELECTED.clear(); await refreshQuestionPage();
   } catch (e) { toast(e.message, 4000); }
 }
 
@@ -848,7 +853,7 @@ function pickMoveTarget(id) { MOVETARGET = id; renderMoveTree(); }
 async function doMoveQuestions() {
   const ids = Array.from(Q_SELECTED);
   await api('/api/q/move', { ids, folderId: MOVETARGET });
-  closeModal(); toast('已移动'); Q_SELECTED.clear(); loadFolders(); loadQuestions();
+  closeModal(); toast('已移动'); Q_SELECTED.clear(); await refreshQuestionPage();
 }
 
 /* ---------- 文件夹操作 ---------- */
@@ -864,7 +869,7 @@ async function saveFolder() {
   if (!name) { toast('文件夹名称不能为空'); return; }
   try {
     await api('/api/folder/create', { name, parentId: Number($('#fld-parent').value || 0) });
-    closeModal(); toast('文件夹已创建'); loadFolders();
+    closeModal(); toast('文件夹已创建'); await refreshQuestionPage();
   } catch (e) { toast(e.message); }
 }
 function renameFolder(id) {
@@ -878,7 +883,7 @@ async function saveRenameFolder(id) {
   try {
     await api('/api/folder/rename', { id, name });
     closeModal(); toast('目录已重命名');
-    await loadFolders(); await loadQuestions();   // 目录名、面包屑、列表里的文件夹列同步刷新
+    await refreshQuestionPage();   // 目录名、面包屑、列表里的文件夹列同步刷新
   }
   catch (e) { toast(e.message); }
 }
@@ -887,7 +892,7 @@ async function deleteFolder(id) {
   try {
     await api('/api/folder/delete', { id });
     if (String(Q_FOLDER) === String(id)) Q_FOLDER = -2;
-    toast('文件夹已移入回收站'); loadFolders(); loadQuestions();
+    toast('文件夹已移入回收站'); await refreshQuestionPage();
   } catch (e) { toast(e.message); }
 }
 
@@ -918,7 +923,7 @@ async function restoreFolder(id) {
   try {
     await api('/api/folder/restore', { id });
     toast('文件夹已恢复');
-    await loadFolders(); await loadQuestions();
+    await refreshQuestionPage();
   } catch (e) { toast(e.message, 3500); }
 }
 
@@ -927,7 +932,7 @@ async function purgeFolder(id) {
   try {
     await api('/api/folder/purge', { id });
     toast('文件夹已彻底删除');
-    await loadFolders(); await loadQuestions();
+    await refreshQuestionPage();
   } catch (e) { toast(e.message, 4000); }
 }
 
@@ -944,6 +949,7 @@ let CLASS_DATA = { active: [], archived: [], deleted: [], unassignedActive: 0, u
 let CUR_CLASS = 'all';
 let STU_TRASH = false;
 let STU_SELECTED = new Set();
+let STU_KEYWORD = '';
 let IMPORT_CLASS_ID = 0;
 
 function classIdOf(v) { return v === 'all' ? -2 : (v === 'unassigned' ? -1 : Number(v)); }
@@ -993,20 +999,27 @@ function renderClassPanel() {
 
 function pickClass(v) { CUR_CLASS = v; STU_SELECTED.clear(); renderClassPanel(); loadStudents(); }
 
+function doStudentSearch() {
+  STU_KEYWORD = ($('#stu-keyword')?.value || '').trim();
+  STU_SELECTED.clear();
+  loadStudents();
+}
+
 /** 在册 / 回收站两套工具栏：恢复、彻底删除只在回收站出现 */
 function syncStudentToolbar() {
   const trash = STU_TRASH;
-  const normal = $('#bulk-stu-normal'), restore = $('#bulk-stu-trash');
-  if (normal) normal.classList.toggle('hidden', trash);
+  const restore = $('#bulk-stu-trash');
   if (restore) restore.classList.toggle('hidden', !trash);
-  ['#btn-import-stu', '#btn-stu-template'].forEach(sel => {
+  ['#btn-new-stu', '#btn-import-stu', '#btn-del-sel', '#btn-stu-template', '#btn-transfer'].forEach(sel => {
     const el = $(sel); if (el) el.classList.toggle('hidden', trash);
   });
+  const toggle = $('#btn-stu-trash');
+  if (toggle) toggle.textContent = trash ? '返回在册' : '回收站';
 }
 
 async function loadStudents() {
   syncStudentToolbar();
-  const d = await api(`/api/student/list?classId=${classIdOf(CUR_CLASS)}&deleted=${STU_TRASH ? 1 : 0}`, undefined, 'GET');
+  const d = await api(`/api/student/list?classId=${classIdOf(CUR_CLASS)}&deleted=${STU_TRASH ? 1 : 0}&keyword=${encodeURIComponent(STU_KEYWORD)}`, undefined, 'GET');
   const title = CUR_CLASS === 'all' ? '全部考生' : (CUR_CLASS === 'unassigned' ? '未分班考生' : classNameOf(Number(CUR_CLASS)));
   $('#stu-title').textContent = title + (STU_TRASH ? '（回收站）' : '');
   $('#stu-count').textContent = `共 ${d.total} 人`;
@@ -1027,7 +1040,7 @@ async function loadStudents() {
   $('#stu-list').innerHTML = rows
     ? `<table><thead><tr><th style="width:34px"></th><th>学号</th><th>姓名</th><th>专业</th><th>系统班级</th><th>原表班级</th><th>密码</th><th>状态</th><th style="width:150px"></th></tr></thead><tbody>${rows}</tbody></table>`
     : (STU_TRASH ? '<div class="empty">回收站里没有考生</div>'
-      : '<div class="empty">暂无考生</div>');
+      : (STU_KEYWORD ? '<div class="empty">没有匹配的考生</div>' : '<div class="empty">暂无考生</div>'));
 
   STU_SELECTED.clear();
   $('#stu-all').checked = false;
@@ -1038,6 +1051,11 @@ async function loadStudents() {
       $('#stu-selected').textContent = STU_SELECTED.size ? `已选 ${STU_SELECTED.size} 人` : '未选择考生';
     };
   });
+}
+
+async function refreshStudentPage() {
+  await loadClassPanel();
+  await loadStudents();
 }
 
 /* ---------- 班级操作 ---------- */
@@ -1052,7 +1070,7 @@ async function saveNewClass() {
   if (!name) { toast('班级名称不能为空'); return; }
   try {
     await api('/api/class/create', { name, note: $('#cls-note').value.trim() });
-    closeModal(); toast('班级已创建'); await loadClassPanel(); loadStudents();
+    closeModal(); toast('班级已创建'); await refreshStudentPage();
   } catch (e) { toast(e.message, 3000); }
 }
 function renameClass(id) {
@@ -1065,27 +1083,27 @@ function renameClass(id) {
 async function saveRename(id) {
   try {
     await api('/api/class/update', { id, name: $('#cls-name').value.trim(), note: $('#cls-note').value.trim() });
-    closeModal(); toast('已保存'); await loadClassPanel(); loadStudents();
+    closeModal(); toast('已保存'); await refreshStudentPage();
   } catch (e) { toast(e.message, 3000); }
 }
 async function archiveClass(id) {
   if (!confirm('停用该班级？可在停用区恢复。')) return;
-  try { await api('/api/class/archive', { id }); toast('已停用'); await loadClassPanel(); loadStudents(); }
+  try { await api('/api/class/archive', { id }); toast('已停用'); await refreshStudentPage(); }
   catch (e) { toast(e.message, 3000); }
 }
 async function restoreClass(id) {
-  try { await api('/api/class/restore', { id }); toast('已恢复'); await loadClassPanel(); loadStudents(); }
+  try { await api('/api/class/restore', { id }); toast('已恢复'); await refreshStudentPage(); }
   catch (e) { toast(e.message, 3000); }
 }
 async function deleteClass(id) {
   if (!confirm('删除该班级？班内考生一并进回收站，可恢复。')) return;
-  try { await api('/api/class/delete', { id }); toast('已删除，可在回收站恢复'); await loadClassPanel(); loadStudents(); }
+  try { await api('/api/class/delete', { id }); toast('已删除，可在回收站恢复'); await refreshStudentPage(); }
   catch (e) { toast(e.message, 3000); }
 }
 async function purgeClass(id) {
   if (!confirm('彻底清空该班级？班级、考生和成绩将删除，不可恢复。')) return;
   if (!confirm('再次确认：彻底清空「' + classNameOf(id) + '」？')) return;
-  try { await api('/api/class/purge', { id }); toast('已彻底清空'); await loadClassPanel(); loadStudents(); }
+  try { await api('/api/class/purge', { id }); toast('已彻底清空'); await refreshStudentPage(); }
   catch (e) { toast(e.message, 3000); }
 }
 
@@ -1095,17 +1113,17 @@ async function delStudent(ids) {
   try {
     const d = await api('/api/student/delete', { ids });
     toast('已删除 ' + d.deleted + ' 人' + (d.blocked ? `，${d.blocked} 人因正在进行考试被跳过` : ''));
-    await loadClassPanel(); loadStudents();
+    await refreshStudentPage();
   } catch (e) { toast(e.message, 3000); }
 }
 async function restoreStudent(ids) {
-  try { const d = await api('/api/student/restore', { ids }); toast('已恢复 ' + d.restored + ' 人'); await loadClassPanel(); loadStudents(); }
+  try { const d = await api('/api/student/restore', { ids }); toast('已恢复 ' + d.restored + ' 人'); await refreshStudentPage(); }
   catch (e) { toast(e.message, 3000); }
 }
 async function purgeStudent(ids) {
   if (!confirm(`彻底删除选中的 ${ids.length} 名考生？成绩将一并删除，不可恢复。`)) return;
   if (!confirm('再次确认彻底删除？')) return;
-  try { await api('/api/student/purge', { ids }); toast('已彻底删除'); await loadClassPanel(); loadStudents(); }
+  try { await api('/api/student/purge', { ids }); toast('已彻底删除'); await refreshStudentPage(); }
   catch (e) { toast(e.message, 3000); }
 }
 
@@ -1113,6 +1131,38 @@ function classOptions(selected) {
   const list = CLASS_DATA.active.concat(CLASS_DATA.archived);
   return `<option value="0"${!selected ? ' selected' : ''}>未分班</option>` +
     list.map(c => `<option value="${c.Id}"${selected === c.Id ? ' selected' : ''}>${esc(c.Name)}${c.Status === 'archived' ? '（已停用）' : ''}</option>`).join('');
+}
+
+function newStudentForm() {
+  const defaultClass = CUR_CLASS !== 'all' && CUR_CLASS !== 'unassigned' ? Number(CUR_CLASS) : 0;
+  showModal('添加考生', `
+    <div class="form-grid" style="grid-template-columns:1fr 1fr">
+      <div class="field"><label>学号</label><input id="ns-code" placeholder="必填"></div>
+      <div class="field"><label>姓名</label><input id="ns-name" placeholder="必填"></div>
+      <div class="field"><label>专业</label><input id="ns-major" placeholder="选填"></div>
+      <div class="field"><label>系统班级</label><select id="ns-class">${classOptions(defaultClass)}</select></div>
+      <div class="field" style="grid-column:1/-1"><label>登录密码</label><input id="ns-pwd" placeholder="留空则使用学号作为密码"></div>
+    </div>
+    <div style="text-align:right;margin-top:16px"><button class="btn" onclick="closeModal()">取消</button>
+    <button class="btn primary" onclick="createStudent()">添加</button></div>`);
+  setTimeout(() => { const el = $('#ns-code'); if (el) el.focus(); }, 50);
+}
+
+async function createStudent() {
+  const code = ($('#ns-code').value || '').trim();
+  const name = ($('#ns-name').value || '').trim();
+  if (!code) { toast('学号不能为空'); return; }
+  if (!name) { toast('姓名不能为空'); return; }
+  try {
+    await api('/api/student/create', {
+      code, name,
+      major: ($('#ns-major').value || '').trim(),
+      classId: Number($('#ns-class').value),
+      pwd: ($('#ns-pwd').value || '').trim()
+    });
+    closeModal(); toast('已添加考生');
+    await refreshStudentPage();
+  } catch (e) { toast(e.message, 3000); }
 }
 
 async function editStudent(id) {
@@ -1138,7 +1188,7 @@ async function saveStudent(id) {
       major: $('#st-major').value.trim(), className: $('#st-importclass').value.trim(),
       classId: Number($('#st-class').value), pwd: $('#st-pwd').value.trim()
     });
-    closeModal(); toast('已保存'); await loadClassPanel(); loadStudents();
+    closeModal(); toast('已保存'); await refreshStudentPage();
   } catch (e) { toast(e.message, 3000); }
 }
 
@@ -1152,7 +1202,7 @@ function transferForm() {
 async function doTransfer() {
   try {
     const d = await api('/api/student/transfer', { ids: [...STU_SELECTED], classId: Number($('#tr-class').value) });
-    closeModal(); toast('已转移 ' + d.moved + ' 人'); await loadClassPanel(); loadStudents();
+    closeModal(); toast('已转移 ' + d.moved + ' 人'); await refreshStudentPage();
   } catch (e) { toast(e.message, 3000); }
 }
 
@@ -1200,7 +1250,7 @@ async function doImportStudents(e) {
       <div class="stat"><div class="k">更新</div><div class="v">${d.updated}</div></div>
       <div class="stat"><div class="k">失败</div><div class="v">${d.failed}</div></div>
     </div>` + (rows ? `<table><thead><tr><th>行号</th><th>学号</th><th>姓名</th><th>结果</th><th>说明</th></tr></thead><tbody>${rows}</tbody></table>` : ''));
-    await loadClassPanel(); loadStudents();
+    await refreshStudentPage();
   } catch (err) { toast(err.message, 3500); }
 }
 
@@ -1248,7 +1298,7 @@ async function doImportQuestions(e) {
       <td>${r.status === 'imported' ? '<span class="badge ok">已导入</span>' : (r.status === 'skipped' ? '<span class="badge warn">跳过</span>' : '<span class="badge danger">失败</span>')}</td>
       <td class="wrap">${esc(r.msg || r.mapped || '')}</td></tr>`).join('');
     showModal('导入结果', head + (rows.length ? `<table><thead><tr><th>行号</th><th>题目类型</th><th>结果</th><th>说明</th></tr></thead><tbody>${body}</tbody></table>` : '<div class="empty">没有可导入的数据行</div>'));
-    loadQuestions();
+    await refreshQuestionPage();
   } catch (err) { toast(err.message, 3500); }
 }
 
@@ -1452,7 +1502,7 @@ async function saveQuestion(id) {
   try {
     await api(id ? '/api/q/update' : '/api/q/create', body);
     closeModal(); toast(id ? '题目已更新' : '题目已保存');
-    await loadFolders(); await loadQuestions();   // 保存后立即回读，列表/目录树马上反映修改
+    await refreshQuestionPage();   // 保存后立即回读，列表/目录树马上反映修改
   } catch (e) { toast('保存失败：' + e.message, 3500); }
 }
 
@@ -3385,6 +3435,9 @@ function init() {
   $('#btn-q-search').onclick = doQuestionSearch;
   $('#q-keyword').onkeydown = e => { if (e.key === 'Enter') doQuestionSearch(); };
   $('#btn-import-stu').onclick = importStudentForm;
+  $('#btn-new-stu').onclick = newStudentForm;
+  $('#btn-stu-search').onclick = doStudentSearch;
+  $('#stu-keyword').onkeydown = e => { if (e.key === 'Enter') doStudentSearch(); };
   $('#stu-file').onchange = doImportStudents;
   $('#btn-stu-template').onclick = downloadStudentTemplate;
   $('#btn-new-class').onclick = newClassForm;
@@ -3398,14 +3451,7 @@ function init() {
   $('#btn-del-sel').onclick = () => STU_SELECTED.size ? delStudent([...STU_SELECTED]) : toast('请先勾选考生');
   $('#btn-restore-sel').onclick = () => STU_SELECTED.size ? restoreStudent([...STU_SELECTED]) : toast('请先勾选考生');
   $('#btn-purge-sel').onclick = () => STU_SELECTED.size ? purgeStudent([...STU_SELECTED]) : toast('请先勾选考生');
-  document.querySelectorAll('.chip[data-trash]').forEach(chip => {
-    chip.onclick = () => {
-      document.querySelectorAll('.chip[data-trash]').forEach(c => c.classList.remove('active'));
-      chip.classList.add('active');
-      STU_TRASH = chip.dataset.trash === '1';
-      loadStudents();
-    };
-  });
+  $('#btn-stu-trash').onclick = () => { STU_TRASH = !STU_TRASH; loadStudents(); };
   $('#q-filters').onclick = e => {
     const b = e.target.closest('.chip'); if (!b) return;
     $('#q-filters').querySelectorAll('.chip').forEach(c => c.classList.remove('active'));

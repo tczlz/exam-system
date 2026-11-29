@@ -12,12 +12,13 @@
 
 <!-- 登录 -->
 <div id="login" class="login-wrap">
+  <div class="app-version login-version">β1.0.0</div>
   <div class="login-card">
     <div class="login-brand">
       <div class="brand-mark"><img src="/icon-64.png" alt=""></div>
       <div>
         <div class="brand-name">线上考试系统</div>
-        <div class="brand-sub">服务端 · β0.0.1</div>
+        <div class="brand-sub">服务端 · β1.0.0</div>
       </div>
     </div>
 
@@ -70,6 +71,7 @@
         <div class="crumb" id="crumb">概览</div>
         <button class="archive-magic" id="btn-archive-center" type="button" tabindex="-1" aria-label="更多"></button>
       </div>
+      <div class="topbar-right"><span class="app-version">β1.0.0</span></div>
     </header>
 
     <div class="content">
@@ -170,26 +172,28 @@
             <div class="card-head">
               <h2 id="stu-title">全部考生</h2>
               <span class="hint" id="stu-count"></span>
-              <div class="filters">
-                <button class="chip active" data-trash="0" id="chip-active">在册</button>
-                <button class="chip" data-trash="1" id="chip-trash">回收站</button>
-              </div>
-              <button class="btn" id="btn-import-stu">导入考生</button>
-              <button class="btn" id="btn-stu-template">下载模板</button>
               <input type="file" id="stu-file" accept=".xlsx,.xls" style="display:none">
             </div>
 
             <div class="bulk-bar">
               <label class="chk"><input type="checkbox" id="stu-all"> 全选</label>
               <span class="hint" id="stu-selected">未选择考生</span>
-              <span class="bulk-actions" id="bulk-stu-normal">
-                <button class="btn mini" id="btn-transfer">转移到班级</button>
-                <button class="btn mini" id="btn-del-sel">删除</button>
-              </span>
-              <span class="bulk-actions hidden" id="bulk-stu-trash">
-                <button class="btn mini" id="btn-restore-sel">恢复</button>
-                <button class="btn mini danger" id="btn-purge-sel">彻底删除</button>
-              </span>
+              <div class="stu-actions">
+                <div class="q-search">
+                  <input id="stu-keyword" placeholder="搜索学号或姓名">
+                  <button class="btn primary" id="btn-stu-search">搜索</button>
+                </div>
+                <button class="btn primary" id="btn-new-stu">添加考生</button>
+                <button class="btn primary" id="btn-import-stu">导入考生</button>
+                <button class="btn primary" id="btn-del-sel">删除考生</button>
+                <button class="btn primary" id="btn-stu-template">下载模板</button>
+                <button class="btn primary" id="btn-transfer">移动到班级</button>
+                <button class="btn primary" id="btn-stu-trash">回收站</button>
+                <span class="stu-actions hidden" id="bulk-stu-trash">
+                  <button class="btn primary" id="btn-restore-sel">恢复</button>
+                  <button class="btn danger" id="btn-purge-sel">彻底删除</button>
+                </span>
+              </div>
             </div>
 
             <div id="stu-list" class="table-wrap"></div>

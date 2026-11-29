@@ -18,7 +18,7 @@
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock x:Name="TxtSession" Text="考试进行中" FontSize="17" FontWeight="Bold"/>
                     <TextBlock x:Name="TxtStudent" Text="考生" FontSize="12" Foreground="{StaticResource TextMuted}" Margin="0,4,0,0"/>
-                    <TextBlock Text="β0.0.1" FontSize="12" Foreground="#000000" Margin="0,3,0,0"/>
+                    <TextBlock Text="β1.0.0" FontSize="12" Foreground="#000000" Margin="0,3,0,0"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">

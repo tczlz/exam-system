@@ -135,6 +135,7 @@ namespace ExamSystem.Server
                 case "/api/class/delete": ClassDelete(ctx); return;
                 case "/api/class/purge": ClassPurge(ctx); return;
                 case "/api/student/list": StudentList(ctx); return;
+                case "/api/student/create": StudentCreate(ctx); return;
                 case "/api/student/update": StudentUpdate(ctx); return;
                 case "/api/student/importfile": StudentImportFile(ctx); return;
                 case "/api/student/template": StudentTemplate(ctx); return;
