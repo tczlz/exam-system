@@ -82,7 +82,6 @@ function enterSystem(d) {
   TOKEN = d.token;
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
-  $('#avatar').textContent = (d.name || '管').slice(0, 1);
   init();
 }
 async function checkAuthState() {
@@ -220,7 +219,6 @@ function examSummaryHtml() {
 async function loadOverview() {
   const d = await api('/api/overview', undefined, 'GET');
   applyExam(d);
-  $('#server-info').textContent = d.serverIp + ':' + d.port;
   $('#side-foot').innerHTML = '本机地址 ' + esc(d.serverIp) + ':' + d.port;
   $('#stats').innerHTML = [
     ['题库题目', d.questions], ['试卷', d.papers], ['考试人数', d.currentStudents], ['已交卷', d.currentSubmitted]
@@ -318,7 +316,6 @@ async function saveNetwork() {
       serverIp: pick.value,
       refreshCodes: $('#net-refresh-codes').checked
     });
-    $('#server-info').textContent = d.current.effectiveIp + ':' + d.current.port;
     $('#side-foot').innerHTML = '本机地址 ' + esc(d.current.effectiveIp) + ':' + d.current.port;
     let msg = '网络地址已保存';
     if (d.refreshed) msg += '，已重算 ' + d.refreshed + ' 场考试码';
