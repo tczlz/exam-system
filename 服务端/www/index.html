@@ -31,13 +31,13 @@
       <input id="lg-new-pwd" type="password" autocomplete="new-password" placeholder="至少 6 位">
       <label>确认密码</label>
       <input id="lg-new-pwd2" type="password" autocomplete="new-password" placeholder="再次输入密码">
-      <button id="lg-setup-btn" class="btn primary block">设置密码并进入</button>
+      <button id="lg-setup-btn" class="btn primary block" disabled>设置密码并进入</button>
     </div>
 
     <div id="login-normal" class="hidden">
       <label>密码</label>
       <input id="lg-pwd" type="password" autocomplete="current-password">
-      <button id="lg-btn" class="btn primary block">登 录</button>
+      <button id="lg-btn" class="btn primary block" disabled>登 录</button>
     </div>
 
     <div id="lg-msg" class="login-msg"></div>
@@ -130,19 +130,19 @@
               <button class="btn primary" id="btn-import-q">批量导入</button>
               <button class="btn primary" id="btn-template">下载模板</button>
               <span class="bulk-actions" id="bulk-q-normal">
-                <button class="btn primary" id="btn-q-move">移动到文件夹</button>
-                <button class="btn primary" id="btn-q-del">删除</button>
+                <button class="btn primary" id="btn-q-move" disabled>移动到文件夹</button>
+                <button class="btn primary" id="btn-q-del" disabled>删除</button>
               </span>
               <button class="btn primary" id="chip-q-trash">回收站</button>
               <input type="file" id="q-file" accept=".xls,.xlsx" style="display:none">
             </div>
 
             <div class="bulk-bar">
-              <label class="chk"><input type="checkbox" id="q-all"> 全选</label>
+              <label class="chk"><input type="checkbox" id="q-all" disabled> 全选</label>
               <span class="hint" id="q-selected">未选择题目</span>
               <span class="bulk-actions hidden" id="bulk-q-trash">
-                <button class="btn mini" id="btn-q-restore">恢复</button>
-                <button class="btn mini danger" id="btn-q-purge">彻底删除</button>
+                <button class="btn mini" id="btn-q-restore" disabled>恢复</button>
+                <button class="btn mini danger" id="btn-q-purge" disabled>彻底删除</button>
               </span>
             </div>
 
@@ -176,7 +176,7 @@
             </div>
 
             <div class="bulk-bar">
-              <label class="chk"><input type="checkbox" id="stu-all"> 全选</label>
+              <label class="chk"><input type="checkbox" id="stu-all" disabled> 全选</label>
               <span class="hint" id="stu-selected">未选择考生</span>
               <div class="stu-actions">
                 <div class="q-search">
@@ -185,13 +185,13 @@
                 </div>
                 <button class="btn primary" id="btn-new-stu">添加考生</button>
                 <button class="btn primary" id="btn-import-stu">导入考生</button>
-                <button class="btn primary" id="btn-del-sel">删除考生</button>
+                <button class="btn primary" id="btn-del-sel" disabled>删除考生</button>
                 <button class="btn primary" id="btn-stu-template">下载模板</button>
-                <button class="btn primary" id="btn-transfer">移动到班级</button>
+                <button class="btn primary" id="btn-transfer" disabled>移动到班级</button>
                 <button class="btn primary" id="btn-stu-trash">回收站</button>
                 <span class="stu-actions hidden" id="bulk-stu-trash">
-                  <button class="btn primary" id="btn-restore-sel">恢复</button>
-                  <button class="btn danger" id="btn-purge-sel">彻底删除</button>
+                  <button class="btn primary" id="btn-restore-sel" disabled>恢复</button>
+                  <button class="btn danger" id="btn-purge-sel" disabled>彻底删除</button>
                 </span>
               </div>
             </div>
@@ -208,13 +208,13 @@
             <h2>本次考试试卷</h2>
             <div class="btn-row">
               <button class="btn primary" id="btn-compose-paper">组卷</button>
-              <button class="btn" id="btn-edit-paper">查看 / 编辑结构</button>
+              <button class="btn" id="btn-edit-paper" disabled>查看 / 编辑结构</button>
               <select id="package-format" aria-label="资料包文件格式" title="资料包文件格式">
                 <option value="docx">Word</option>
                 <option value="pdf">PDF</option>
               </select>
-              <button class="btn primary" id="btn-export-package">导出资料包</button>
-              <button class="btn" id="btn-export-paper">导出考生答卷</button>
+              <button class="btn primary" id="btn-export-package" disabled>导出资料包</button>
+              <button class="btn" id="btn-export-paper" disabled>导出考生答卷</button>
               <span class="hint" id="compose-review-hint"></span>
             </div>
           </div>
@@ -229,7 +229,7 @@
             <h2>本次考试</h2>
             <div class="btn-row">
               <button class="btn" id="btn-refresh-exam">刷新</button>
-              <button class="btn" id="btn-gen-code">考试码</button>
+              <button class="btn" id="btn-gen-code" disabled>考试码</button>
             </div>
           </div>
           <div id="exam-panel"></div>
@@ -238,9 +238,9 @@
         <div class="card hidden" id="monitor-card">
           <div class="card-head"><h2>监考 · <span id="mon-title"></span></h2>
             <div class="btn-row">
-              <button class="btn" id="btn-refresh-mon">刷新</button>
-              <button class="btn" id="btn-verify">三方校验</button>
-              <button class="btn danger" id="btn-clear">下发清除</button>
+              <button class="btn" id="btn-refresh-mon" disabled>刷新</button>
+              <button class="btn" id="btn-verify" disabled>三方校验</button>
+              <button class="btn danger" id="btn-clear" disabled>下发清除</button>
             </div>
           </div>
           <div id="monitor-alert" class="monitor-alert hidden"></div>
@@ -270,9 +270,9 @@
           <div class="card-head"><h2>成绩</h2>
             <div class="score-search">
               <input id="score-search" type="search" placeholder="输入学号或姓名模糊查询" autocomplete="off">
-              <button class="btn" id="btn-score-search">查询</button>
+              <button class="btn" id="btn-score-search" disabled>查询</button>
             </div>
-            <button class="btn primary" id="btn-export">导出成绩</button>
+            <button class="btn primary" id="btn-export" disabled>导出成绩</button>
           </div>
           <div id="score-list" class="table-wrap"></div>
         </div>
@@ -294,7 +294,7 @@
           <div id="net-warn" class="net-warn hidden"></div>
           <div class="net-save">
             <label class="net-check"><input type="checkbox" id="net-refresh-codes"> 同时重新生成未开始场次的考试码</label>
-            <button class="btn primary" id="btn-net-save">保存并应用</button>
+            <button class="btn primary" id="btn-net-save" disabled>保存并应用</button>
           </div>
         </div>
 

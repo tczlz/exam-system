@@ -253,10 +253,13 @@
     var pwd = $('arc-lock-pwd'), btn = $('arc-lock-btn');
     if (!pwd || !btn) return;
     var busy = false;
+    function syncLockButton() {
+      btn.disabled = busy || !pwd.value.trim();
+    }
     function submit() {
       if (busy || !pwd.value) return;
       busy = true;
-      btn.disabled = true;
+      syncLockButton();
       fetch('/api/archive/unlock', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN },
@@ -282,11 +285,13 @@
         setTimeout(function () { pwd.classList.remove('bad'); pwd.focus(); }, 420);
       }).then(function () {
         busy = false;
-        btn.disabled = false;
+        syncLockButton();
       });
     }
     btn.addEventListener('click', submit);
+    pwd.addEventListener('input', syncLockButton);
     pwd.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+    syncLockButton();
     pwd.focus();
   }
 

@@ -30,6 +30,70 @@ const MANUAL_TYPES = ['term', 'short', 'essay', 'solution', 'calc', 'subjective'
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 
+/* 按钮可用性：不满足当前操作条件的按钮统一灰显 */
+function setActionDisabled(selector, disabled) {
+  const el = typeof selector === 'string' ? $(selector) : selector;
+  if (!el) return;
+  const off = !!disabled;
+  el.disabled = off;
+  if (off) el.setAttribute('aria-disabled', 'true');
+  else el.removeAttribute('aria-disabled');
+}
+function syncLoginActionState() {
+  const setupPwd = ($('#lg-new-pwd')?.value || '').trim();
+  const setupPwd2 = ($('#lg-new-pwd2')?.value || '').trim();
+  const loginPwd = ($('#lg-pwd')?.value || '').trim();
+  setActionDisabled('#lg-setup-btn', !(setupPwd.length >= 6 && setupPwd === setupPwd2));
+  setActionDisabled('#lg-btn', !loginPwd);
+}
+function syncQuestionActionState() {
+  const hasSelected = Q_SELECTED.size > 0;
+  setActionDisabled('#btn-q-move', !hasSelected);
+  setActionDisabled('#btn-q-del', !hasSelected);
+  setActionDisabled('#btn-q-restore', !hasSelected);
+  setActionDisabled('#btn-q-purge', !hasSelected);
+  const rows = $('#q-list') ? $('#q-list').querySelectorAll('.q-chk').length : 0;
+  setActionDisabled('#q-all', rows === 0);
+}
+function syncStudentActionState() {
+  const hasSelected = STU_SELECTED.size > 0;
+  setActionDisabled('#btn-del-sel', !hasSelected);
+  setActionDisabled('#btn-transfer', !hasSelected);
+  setActionDisabled('#btn-restore-sel', !hasSelected);
+  setActionDisabled('#btn-purge-sel', !hasSelected);
+  const rows = $('#stu-list') ? $('#stu-list').querySelectorAll('.stu-chk').length : 0;
+  setActionDisabled('#stu-all', rows === 0);
+}
+function syncComposeActionState() {
+  const hasPaper = Number(EXAM.paperId || CUR_PAPER || 0) > 0;
+  setActionDisabled('#btn-edit-paper', !hasPaper);
+  const ready = !!COMPOSE_EXPORT_STATE.ready;
+  setActionDisabled('#btn-export-package', !ready);
+  setActionDisabled('#btn-export-paper', !ready);
+  setActionDisabled('#package-format', !ready);
+}
+function syncExamActionState() {
+  const hasSession = Number(EXAM.sessionId || CUR_SESSION || 0) > 0;
+  setActionDisabled('#btn-gen-code', !hasSession);
+  const hasMonitor = Number(MONITOR_ID || 0) > 0;
+  setActionDisabled('#btn-refresh-mon', !hasMonitor);
+  setActionDisabled('#btn-verify', !hasMonitor);
+  setActionDisabled('#btn-clear', !hasMonitor);
+}
+function syncScoreActionState() {
+  const hasRows = SCORES_DATA.length > 0 && Number(EXAM.sessionId || CUR_SESSION || 0) > 0;
+  setActionDisabled('#btn-score-search', !hasRows);
+  setActionDisabled('#btn-export', !hasRows);
+}
+function syncPageActionStates() {
+  syncLoginActionState();
+  syncQuestionActionState();
+  syncStudentActionState();
+  syncComposeActionState();
+  syncExamActionState();
+  syncScoreActionState();
+}
+
 /* 分数统一保留一位小数，四舍五入；整数不显示 .0 */
 function roundScore1(v) {
   const n = Number(v);
@@ -92,6 +156,7 @@ async function checkAuthState() {
     $('#login-normal').classList.toggle('hidden', !!d.needsSetup);
     if (d.needsSetup) $('#lg-new-pwd').focus();
     else $('#lg-pwd').focus();
+    syncLoginActionState();
   } catch (e) {
     $('#lg-msg').textContent = '无法读取登录状态，请确认服务端已启动';
   }
@@ -145,7 +210,7 @@ async function setupPassword() {
     if (!d.ok) throw new Error(d.msg || '设置失败');
     enterSystem(d);
   } catch (e) { $('#lg-msg').textContent = e.message; }
-  finally { btn.disabled = false; }
+  finally { syncLoginActionState(); }
 }
 
 async function doLogin() {
@@ -159,7 +224,7 @@ async function doLogin() {
     if (!d.ok) throw new Error(d.msg || '登录失败');
     enterSystem(d);
   } catch (e) { $('#lg-msg').textContent = e.message; }
-  finally { btn.disabled = false; }
+  finally { syncLoginActionState(); }
 }
 
 /* ---------- 导航 ---------- */
@@ -180,6 +245,7 @@ function go(page) {
   if (page === 'review') loadReview();
   if (page === 'scores') loadScores();
   if (page === 'network') loadNetwork();
+  syncPageActionStates();
 }
 
 /* ---------- 概览 ---------- */
@@ -325,7 +391,7 @@ async function saveNetwork() {
   } catch (e) {
     toast(e.message, 3500);
   } finally {
-    btn.disabled = false;
+    btn.disabled = !$('#net-list input[name="net-ip"]:checked');
   }
 }
 
@@ -677,6 +743,7 @@ function syncQuestionToolbar() {
   ['#btn-import-q', '#btn-template', '#btn-new-q'].forEach(sel => {
     const el = $(sel); if (el) el.classList.toggle('hidden', trash);
   });
+  syncQuestionActionState();
 }
 
 let Q_TOTAL = 0;
@@ -764,8 +831,10 @@ async function loadQuestions(type = Q_TYPE) {
       const id = Number(chk.dataset.id);
       if (chk.checked) Q_SELECTED.add(id); else Q_SELECTED.delete(id);
       $('#q-selected').textContent = Q_SELECTED.size ? `已选 ${Q_SELECTED.size} 题` : '未选择题目';
+      syncQuestionActionState();
     };
   });
+  syncQuestionActionState();
 }
 
 async function refreshQuestionPage() {
@@ -1015,6 +1084,7 @@ function syncStudentToolbar() {
   });
   const toggle = $('#btn-stu-trash');
   if (toggle) toggle.textContent = trash ? '返回在册' : '回收站';
+  syncStudentActionState();
 }
 
 async function loadStudents() {
@@ -1049,8 +1119,10 @@ async function loadStudents() {
       const id = Number(chk.dataset.id);
       if (chk.checked) STU_SELECTED.add(id); else STU_SELECTED.delete(id);
       $('#stu-selected').textContent = STU_SELECTED.size ? `已选 ${STU_SELECTED.size} 人` : '未选择考生';
+      syncStudentActionState();
     };
   });
+  syncStudentActionState();
 }
 
 async function refreshStudentPage() {
@@ -1507,8 +1579,6 @@ async function saveQuestion(id) {
 }
 
 async function refreshComposeExportGate() {
-  const pkg = $('#btn-export-package');
-  const one = $('#btn-export-paper');
   const hint = $('#compose-review-hint');
   try {
     await ensureExam();
@@ -1532,8 +1602,7 @@ async function refreshComposeExportGate() {
   } catch (e) {
     COMPOSE_EXPORT_STATE = { ready: false, submitted: 0, reviewed: 0, reason: '读取评阅状态失败：' + e.message };
   }
-  if (pkg) pkg.disabled = !COMPOSE_EXPORT_STATE.ready;
-  if (one) one.disabled = !COMPOSE_EXPORT_STATE.ready;
+  syncComposeActionState();
   if (hint) {
     hint.textContent = COMPOSE_EXPORT_STATE.ready
       ? `全部 ${COMPOSE_EXPORT_STATE.submitted} 份交卷答卷已评阅，可导出`
@@ -1565,6 +1634,7 @@ async function loadSinglePaper() {
     </div>${secHtml || '<div class="empty">该试卷暂无大题</div>'}`;
   } catch (e) {
     $('#single-paper').innerHTML = '<div class="empty">读取试卷失败：' + esc(e.message) + '</div>';
+    syncComposeActionState();
   }
 }
 
@@ -2061,7 +2131,7 @@ function renderPaperSection() {
     </div>
     <div class="pe-toolbar">
       <button class="btn mini primary" onclick="openQuestionPicker()">从题库选题</button>
-      <button class="btn mini danger" onclick="deleteSelectedPaperItems()">批量删除</button>
+      <button class="btn mini danger" id="pe-batch-del" onclick="deleteSelectedPaperItems()" disabled>批量删除</button>
       <button class="btn mini" onclick="balancePaperSection()">平均分配</button>
       <button class="btn mini" onclick="validateCurrentPaper()">校验试卷</button>
       <span class="hint" id="pe-selected-hint">已选 0 题</span>
@@ -2071,7 +2141,7 @@ function renderPaperSection() {
         <input id="pe-pick-keyword" placeholder="搜索题干" value="${esc(PE_PICK_KEYWORD)}">
         <button class="btn mini" onclick="loadPaperPicker()">搜索</button>
         <label class="pe-check-label"><input type="checkbox" id="pe-pick-all" onchange="togglePaperPickAll(this)"> 全选</label>
-        <button class="btn mini primary" onclick="addSelectedPaperQuestions()">添加到大题</button>
+        <button class="btn mini primary" id="pe-add-selected" onclick="addSelectedPaperQuestions()" disabled>添加到大题</button>
       </div>
       <div id="pe-pick-list" class="pe-pick-list"></div>
     </div>
@@ -2145,6 +2215,12 @@ function updatePaperSelection() {
   const n = document.querySelectorAll('.pe-item-check:checked').length;
   const el = $('#pe-selected-hint');
   if (el) el.textContent = '已选 ' + n + ' 题';
+  setActionDisabled('#pe-batch-del', n === 0);
+}
+function syncPaperPickActions() {
+  setActionDisabled('#pe-add-selected', PE_PICK_SELECTED.size === 0);
+  const selectable = document.querySelectorAll('.pe-pick-check:not(:disabled)').length;
+  setActionDisabled('#pe-pick-all', selectable === 0);
 }
 
 async function deleteSelectedPaperItems() {
@@ -2205,11 +2281,13 @@ function renderPaperPicker() {
   }).join('') : '<div class="empty">没有可选题的题目</div>';
   const all = $('#pe-pick-all');
   if (all) all.checked = false;
+  syncPaperPickActions();
 }
 
 function paperPickChanged(el) {
   const id = Number(el.dataset.id);
   if (el.checked) PE_PICK_SELECTED.add(id); else PE_PICK_SELECTED.delete(id);
+  syncPaperPickActions();
 }
 
 function togglePaperPickAll(el) {
@@ -2217,6 +2295,7 @@ function togglePaperPickAll(el) {
     x.checked = el.checked;
     paperPickChanged(x);
   });
+  syncPaperPickActions();
 }
 
 async function addSelectedPaperQuestions() {
@@ -2362,12 +2441,12 @@ async function openParticipantPicker(mode, sessionId, onConfirm) {
       : '只显示尚未在本场名单中的学生；添加后本场开始/结束时间不变。'}</div>
     <div class="pe-pick-head">
       <input id="part-keyword" placeholder="搜索学号、姓名或班级" oninput="partFilter(this.value)">
-      <button type="button" class="btn mini" onclick="togglePartAll()">全选 / 取消</button>
+      <button type="button" class="btn mini" id="btn-part-all" onclick="togglePartAll()">全选 / 取消</button>
       <span class="hint" id="part-count">已选 0 人</span>
     </div>
     <div id="part-list" class="pe-pick-list" style="max-height:52vh"></div>
     <div class="btn-row">
-      <button type="button" class="btn primary" onclick="confirmParticipantPicker()">${isCreate ? '确认并创建考试' : '加入本场考试'}</button>
+      <button type="button" class="btn primary" id="btn-part-confirm" onclick="confirmParticipantPicker()" disabled>${isCreate ? '确认并创建考试' : '加入本场考试'}</button>
       <button type="button" class="btn" onclick="closeModal()">取消</button>
     </div>`, true);
   await loadParticipantCandidates();
@@ -2440,6 +2519,8 @@ function togglePartAll() {
 function updatePartCount() {
   const el = $('#part-count');
   if (el) el.textContent = '已选 ' + PART_SELECTED.size + ' 人';
+  setActionDisabled('#btn-part-confirm', PART_SELECTED.size === 0);
+  setActionDisabled('#btn-part-all', PART_LIST.length === 0);
 }
 
 async function confirmParticipantPicker() {
@@ -2511,13 +2592,14 @@ async function loadExamPanel() {
     await ensureExam();
     const d = await api('/api/session/list', undefined, 'GET');
     const s = (d.list || [])[0];
-    if (!s) { $('#exam-panel').innerHTML = '<div class="empty">尚未初始化考试</div>'; return; }
+    if (!s) { $('#exam-panel').innerHTML = '<div class="empty">尚未初始化考试</div>'; syncExamActionState(); return; }
     EXAM.sessionId = Number(s.Id);
     EXAM.sessionName = s.Name || '';
     EXAM.sessionStatus = s.Status || '';
     EXAM.students = Number(s.Students || 0);
     EXAM.submitted = Number(s.Submitted || 0);
     CUR_SESSION = EXAM.sessionId;
+    syncExamActionState();
     $('#exam-panel').innerHTML = `<div style="display:grid;grid-template-columns:120px 1fr;gap:10px 18px;align-items:baseline;padding:4px 2px 14px">
       <span class="hint">本次考试</span><span><b style="font-size:16px">${esc(s.Name)}</b>　${statusBadge(s.Status)}</span>
       <span class="hint">试卷</span><span>${esc(s.PaperName)}</span>
@@ -2529,6 +2611,10 @@ async function loadExamPanel() {
     </div>
     <div class="btn-row" style="border-top:1px solid #f0f1f3;padding-top:12px">${examActions(s)}</div>`;
     $('#monitor-card').classList.add('hidden');
+    MONITOR_ID = 0;
+    MONITOR_NAME = '';
+    stopMonitorPolling();
+    syncExamActionState();
     if (window.__examRefresh) { clearTimeout(window.__examRefresh); window.__examRefresh = null; }
     startExamNoticePolling(s.Id);
     if (s.Status === 'scheduled') {
@@ -2536,7 +2622,7 @@ async function loadExamPanel() {
     } else if (s.Status === 'running' || s.Status === 'paused' || s.Status === 'finished') {
       window.__examRefresh = setTimeout(() => { if (PAGE === 'sessions') loadExamPanel(); }, 6000);
     }
-  } catch (e) { $('#exam-panel').innerHTML = '<div class="empty">读取考试失败：' + esc(e.message) + '</div>'; }
+  } catch (e) { $('#exam-panel').innerHTML = '<div class="empty">读取考试失败：' + esc(e.message) + '</div>'; syncExamActionState(); }
 }
 
 async function saveExamSchedule(id) {
@@ -2629,6 +2715,7 @@ async function monitor(id, name) {
   CUR_SESSION = id;
   $('#mon-title').textContent = (name || '') + '（#' + id + '）';
   $('#monitor-card').classList.remove('hidden');
+  syncExamActionState();
   $('#verify-box').innerHTML = '';
   await loadMonitor();
   $('#monitor-card').scrollIntoView({ behavior: 'smooth' });
@@ -2747,6 +2834,7 @@ function playMonitorBeep() {
   } catch (e) { }
 }
 async function doVerify() {
+  if (!MONITOR_ID) return;
   try {
     const d = await api('/api/session/verify?sessionId=' + CUR_SESSION, undefined, 'GET');
     const ex = (d.exceptions || []).map(e => `<tr><td>${esc(e.code)}</td><td>${esc(e.name)}</td><td>${e.dbAnswered}</td><td>${e.archiveAnswered}</td><td>${e.clientAnswered == null ? '未回传' : e.clientAnswered}</td><td class="wrap">${esc((e.issues || []).join('；'))}</td></tr>`).join('');
@@ -2756,6 +2844,7 @@ async function doVerify() {
   } catch (e) { toast(e.message); }
 }
 async function doClear() {
+  if (!MONITOR_ID) return;
   if (!confirm('下发清除？客户端删除本场缓存，服务端保留考试数据。')) return;
   try {
     const d = await api('/api/session/clear', { sessionId: CUR_SESSION });
@@ -3307,16 +3396,19 @@ async function submitReview() {
 /* ---------- 成绩 ---------- */
 let SCORES_DATA = [];
 async function loadScores() {
+  SCORES_DATA = [];
+  syncScoreActionState();
   try {
     await ensureExam();
     const sid = Number(EXAM.sessionId || 0);
-    if (!sid) { toast('尚未初始化考试'); return; }
+    if (!sid) { toast('尚未初始化考试'); syncScoreActionState(); return; }
     CUR_SESSION = sid;
     const d = await api('/api/review/list?sessionId=' + sid, undefined, 'GET');
     CUR_SESSION_PAPER = Number(d.paperId || 0);
     SCORES_DATA = d.list || [];
     renderScoresTable();
-  } catch (e) { toast('读取成绩失败：' + e.message, 3500); }
+    syncScoreActionState();
+  } catch (e) { toast('读取成绩失败：' + e.message, 3500); syncScoreActionState(); }
 }
 function renderScoresTable() {
   const box = $('#score-list');
@@ -3327,6 +3419,7 @@ function renderScoresTable() {
     || String(s.Name || '').toLowerCase().includes(q));
   if (!rowsData.length) {
     box.innerHTML = `<div class="empty">${SCORES_DATA.length ? '未找到匹配的考生' : '暂无数据'}</div>`;
+    syncScoreActionState();
     return;
   }
   const rows = rowsData.map(s => {
@@ -3342,6 +3435,7 @@ function renderScoresTable() {
   box.querySelectorAll('[data-behavior-code]').forEach(btn => {
     btn.onclick = () => openBehaviorPage(btn.dataset.behaviorCode);
   });
+  syncScoreActionState();
 }
 function openBehaviorPage(code) {
   if (!EXAM.sessionId) { toast('尚未初始化考试'); return; }
@@ -3423,6 +3517,7 @@ function init() {
     Q_SELECTED.clear();
     $('#q-list').querySelectorAll('.q-chk').forEach(chk => { chk.checked = on; if (on) Q_SELECTED.add(Number(chk.dataset.id)); });
     $('#q-selected').textContent = on ? `已选 ${Q_SELECTED.size} 题` : '未选择题目';
+    syncQuestionActionState();
   };
   $('#btn-q-move').onclick = moveQuestions;
   $('#btn-q-del').onclick = () => deleteQuestions();
@@ -3446,6 +3541,7 @@ function init() {
     STU_SELECTED.clear();
     $('#stu-list').querySelectorAll('.stu-chk').forEach(chk => { chk.checked = on; if (on) STU_SELECTED.add(Number(chk.dataset.id)); });
     $('#stu-selected').textContent = on ? `已选 ${STU_SELECTED.size} 人` : '未选择考生';
+    syncStudentActionState();
   };
   $('#btn-transfer').onclick = transferForm;
   $('#btn-del-sel').onclick = () => STU_SELECTED.size ? delStudent([...STU_SELECTED]) : toast('请先勾选考生');
@@ -3478,6 +3574,7 @@ function init() {
   $('#btn-net-refresh').onclick = loadNetwork;
   $('#btn-net-save').onclick = saveNetwork;
   $('#modal-close').onclick = closeModal;
+  syncPageActionStates();
 }
 
 function bindLogin() {
@@ -3485,7 +3582,12 @@ function bindLogin() {
   $('#lg-pwd').onkeydown = e => { if (e.key === 'Enter') doLogin(); };
   $('#lg-setup-btn').onclick = setupPassword;
   $('#lg-new-pwd2').onkeydown = e => { if (e.key === 'Enter') setupPassword(); };
+  ['#lg-pwd', '#lg-new-pwd', '#lg-new-pwd2'].forEach(sel => {
+    const el = $(sel);
+    if (el) el.addEventListener('input', syncLoginActionState);
+  });
   $('#modal-close').onclick = closeModal;
+  syncLoginActionState();
 }
 
 window.addEventListener('DOMContentLoaded', () => {
