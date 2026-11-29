@@ -120,28 +120,28 @@
                   <option value="use_asc">使用次数少→多</option>
                 </select>
               </div>
-              <button class="btn" id="btn-import-q">批量导入</button>
-              <button class="btn" id="btn-template">下载模板</button>
               <div class="q-search">
                 <input id="q-keyword" placeholder="搜索题干">
                 <button class="btn" id="btn-q-search">搜索</button>
               </div>
               <button class="btn primary" id="btn-new-q">新增题目</button>
+              <button class="btn primary" id="btn-import-q">批量导入</button>
+              <button class="btn primary" id="btn-template">下载模板</button>
+              <span class="bulk-actions" id="bulk-q-normal">
+                <button class="btn primary" id="btn-q-move">移动到文件夹</button>
+                <button class="btn primary" id="btn-q-del">删除</button>
+              </span>
+              <button class="btn primary" id="chip-q-trash">回收站</button>
               <input type="file" id="q-file" accept=".xls,.xlsx" style="display:none">
             </div>
 
             <div class="bulk-bar">
               <label class="chk"><input type="checkbox" id="q-all"> 全选</label>
               <span class="hint" id="q-selected">未选择题目</span>
-              <span class="bulk-actions" id="bulk-q-normal">
-                <button class="btn mini" id="btn-q-move">移动到文件夹</button>
-                <button class="btn mini" id="btn-q-del">删除</button>
-              </span>
               <span class="bulk-actions hidden" id="bulk-q-trash">
                 <button class="btn mini" id="btn-q-restore">恢复</button>
                 <button class="btn mini danger" id="btn-q-purge">彻底删除</button>
               </span>
-              <button class="chip" id="chip-q-trash" style="margin-left:auto">回收站</button>
             </div>
 
             <div id="trash-folders" class="trash-folders hidden">

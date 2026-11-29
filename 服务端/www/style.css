@@ -206,6 +206,7 @@ td.wrap{white-space:normal;max-width:420px}
 .bulk-bar{display:flex;align-items:center;gap:12px;padding:8px 16px 10px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .bulk-bar .chk{display:flex;align-items:center;gap:6px;font-size:13px;color:#374151}
 .bulk-actions{margin-left:auto;display:flex;gap:8px}
+.card-head .bulk-actions{margin-left:0}
 .stu-main .card-head h2{font-size:15px}
 
 /* 题库/考生双栏在窄屏下退化为单列 */
