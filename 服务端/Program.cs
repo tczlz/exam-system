@@ -146,6 +146,13 @@ namespace ExamSystem.Server
             return "Data Source=" + db + ";Version=3;Journal Mode=WAL;Synchronous=Normal;";
         }
 
+        /// <summary>把当前配置写回 exe 同目录 config.json</summary>
+        public static void SaveConfig()
+        {
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
+            File.WriteAllText(path, Conv.Json.Serialize(Cfg), Encoding.UTF8);
+        }
+
         private static void StartListener()
         {
             // 依次尝试：通配（需管理员或 urlacl）→ 回环多前缀 → 单前缀

@@ -194,6 +194,7 @@ namespace ExamSystem.Server
                 case "/api/archive/file": ArchiveFileApi(ctx); return;
                 case "/api/archive/download": ArchiveDownloadApi(ctx); return;
                 case "/api/system/reset": SystemReset(ctx); return;
+                case "/api/network": NetworkApi(ctx); return;
                 case "/api/export": ExportCsv(ctx); return;
                 case "/api/file": FileApi(ctx); return;
                 default: Fail(ctx, "接口不存在: " + path); return;

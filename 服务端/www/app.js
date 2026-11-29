@@ -170,7 +170,7 @@ function go(page) {
   $$('.page').forEach(p => p.classList.add('hidden'));
   $('#page-' + page).classList.remove('hidden');
   $$('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.page === page));
-  const names = { overview: '概览', questions: '题库', students: '考生', compose: '试卷', sessions: '考试', review: '阅卷', scores: '成绩' };
+  const names = { overview: '概览', questions: '题库', students: '考生', compose: '试卷', sessions: '考试', review: '阅卷', scores: '成绩', network: '网络' };
   $('#crumb').textContent = names[page];
   $('#btn-archive-center').style.visibility = page === 'overview' ? 'visible' : 'hidden';
   if (page === 'overview') loadOverview();
@@ -180,6 +180,7 @@ function go(page) {
   if (page === 'sessions') loadExamPanel();
   if (page === 'review') loadReview();
   if (page === 'scores') loadScores();
+  if (page === 'network') loadNetwork();
 }
 
 /* ---------- 概览 ---------- */
@@ -230,6 +231,105 @@ function statusBadge(s) {
   const map = { prep: ['未开始', 'warn'], scheduled: ['待开考', 'warn'], running: ['进行中', 'ok'], paused: ['已暂停', 'warn'], finished: ['已收卷', 'ok'], archived: ['已完成', 'ok'], cleared: ['已清场', 'ok'] };
   const [t, c] = map[s] || [s, 'warn'];
   return `<span class="badge ${c}">${t}</span>`;
+}
+
+/* ---------- 网络设置 ---------- */
+const NET_TYPE_NAMES = {
+  Ethernet: '有线', GigabitEthernet: '有线千兆', Wireless80211: '无线 Wi-Fi',
+  Loopback: '回环', Tunnel: '隧道', Unknown: '其他'
+};
+function renderNetwork(d) {
+  const c = d.current || {};
+  const adapters = d.adapters || [];
+  const usable = adapters.filter(a => a.canUse);
+  let selected = c.serverIp || '';
+  if (!usable.some(a => a.ip === selected)) {
+    const rec = usable.find(a => a.isRecommended) || usable[0];
+    selected = rec ? rec.ip : '';
+  }
+
+  $('#net-current').innerHTML = `
+    <span class="net-now">当前用于考试码</span>
+    <span class="net-ip">${esc(c.effectiveIp)}:${esc(c.port)}</span>
+    <span class="net-host">${c.mode === 'auto' ? '自动识别（未固定）' : '已固定'} · 主机 ${esc(c.hostName)}</span>`;
+
+  $('#net-list').innerHTML = adapters.length ? adapters.map(a => {
+    const isCurrent = a.isCurrent || (!c.serverIp && a.isEffective);
+    const tags = [];
+    if (a.isRecommended) tags.push('<span class="net-badge recommend">推荐</span>');
+    if (isCurrent) tags.push('<span class="net-badge current">当前</span>');
+    if (a.isVirtual) tags.push('<span class="net-badge virtual">虚拟网卡</span>');
+    if (!a.isUp) tags.push('<span class="net-badge">未连接</span>');
+    else if (!a.gateway) tags.push('<span class="net-badge">无网关</span>');
+    const disabled = a.canUse ? '' : 'disabled';
+    const cls = a.canUse ? (a.isRecommended ? 'is-recommended' : '') : 'is-disabled';
+    return `<label class="net-item ${cls} ${isCurrent ? 'is-current' : ''}" title="${esc(a.description)}">
+      <input type="radio" name="net-ip" value="${esc(a.ip)}" ${disabled} ${a.ip === selected ? 'checked' : ''}>
+      <div class="net-main">
+        <div class="net-title"><span>${esc(a.name)}</span>${tags.join('')}</div>
+        <div class="net-ip-line">${esc(a.ip)}<span class="hint"> /${esc(a.prefixLength)}</span></div>
+        <div class="net-meta">${esc(NET_TYPE_NAMES[a.type] || a.type)} · 网关 ${esc(a.gateway || '无')}</div>
+        <div class="net-meta">${esc(a.description)}</div>
+      </div>
+    </label>`;
+  }).join('') : '<div class="empty">未检测到可用的 IPv4 网卡</div>';
+
+  const warns = [];
+  if (c.mode === 'auto') warns.push(`当前未固定地址，系统自动识别为 <b>${esc(c.autoIp)}</b>；多网卡环境建议选中推荐网卡后保存。`);
+  if (c.serverIp && !adapters.some(a => a.ip === c.serverIp && a.canUse)) {
+    warns.push(`当前固定的 <b>${esc(c.serverIp)}</b> 不在本机可用的物理网卡上，可能已经失效。`);
+  }
+  if (d.sessions && d.sessions.active) {
+    warns.push(`有 <b>${d.sessions.active}</b> 场进行中或暂停的考试，它们仍会使用旧考试码地址；新地址从下一场开始生效。`);
+  }
+  if (d.sessions && d.sessions.pendingCodes) {
+    warns.push(`有 <b>${d.sessions.pendingCodes}</b> 场未开始的考试已生成考试码；勾选下方选项后保存会一并重算，已打印的旧码将失效。`);
+  }
+  const warnBox = $('#net-warn');
+  warnBox.classList.toggle('hidden', warns.length === 0);
+  warnBox.classList.toggle('danger', !!(d.sessions && d.sessions.active) ||
+    !!(c.serverIp && !adapters.some(a => a.ip === c.serverIp && a.canUse)));
+  warnBox.innerHTML = warns.map(w => `<div>${w}</div>`).join('');
+
+  const codes = $('#net-refresh-codes');
+  const pending = (d.sessions && d.sessions.pendingCodes) || 0;
+  codes.disabled = pending === 0;
+  codes.checked = pending > 0;
+  $('#btn-net-save').disabled = !selected;
+}
+async function loadNetwork() {
+  try {
+    const d = await api('/api/network', undefined, 'GET');
+    renderNetwork(d);
+  } catch (e) {
+    $('#net-current').innerHTML = '<span class="net-now">读取失败</span>';
+    $('#net-list').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    $('#net-warn').classList.add('hidden');
+    $('#btn-net-save').disabled = true;
+  }
+}
+async function saveNetwork() {
+  const pick = $('#net-list input[name="net-ip"]:checked');
+  if (!pick) { toast('请先选择一个网卡地址'); return; }
+  const btn = $('#btn-net-save');
+  btn.disabled = true;
+  try {
+    const d = await api('/api/network', {
+      serverIp: pick.value,
+      refreshCodes: $('#net-refresh-codes').checked
+    });
+    $('#server-info').textContent = d.current.effectiveIp + ':' + d.current.port;
+    $('#side-foot').innerHTML = '本机地址 ' + esc(d.current.effectiveIp) + ':' + d.current.port;
+    let msg = '网络地址已保存';
+    if (d.refreshed) msg += '，已重算 ' + d.refreshed + ' 场考试码';
+    if (d.active) msg += '；进行中的考试仍使用旧地址';
+    toast(msg, 3200);
+    await loadNetwork();
+  } catch (e) {
+    toast(e.message, 3500);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /* ---------- 富文本：文字 + 原尺寸图片 ---------- */
@@ -3332,6 +3432,8 @@ function init() {
     });
   }
   $('#btn-export').onclick = exportScores;
+  $('#btn-net-refresh').onclick = loadNetwork;
+  $('#btn-net-save').onclick = saveNetwork;
   $('#modal-close').onclick = closeModal;
 }
 

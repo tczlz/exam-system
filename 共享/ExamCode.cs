@@ -129,24 +129,75 @@ namespace ExamSystem.Common
             return string.Format("{0}.{1}.{2}.{3}", (v >> 24) & 0xFF, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
         }
 
-        /// <summary>取本机对考生可达的网卡地址：优先 192.168 / 10. / 172.16-31 段的有线网卡</summary>
+        /// <summary>网卡名称/描述是否像虚拟、VPN、蓝牙或系统隧道网卡</summary>
+        public static bool IsVirtualAdapter(NetworkInterface ni)
+        {
+            if (ni == null) return true;
+            if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) return true;
+            string text = ((ni.Name ?? "") + " " + (ni.Description ?? "")).ToLowerInvariant();
+            string[] words = { "vmware", "virtual", "hyper-v", "hyperv", "vether", "vethernet",
+                "vpn", "tap-", " tap", "tun", "wireguard", "docker", "wsl", "bluetooth",
+                "wi-fi direct", "wifi direct", "npcap", "wan miniport", "zerotier", "tailscale",
+                "clash", "sstap", "ppp" };
+            foreach (var w in words) if (text.Contains(w)) return true;
+            return false;
+        }
+
+        private static bool HasIPv4Gateway(NetworkInterface ni)
+        {
+            try
+            {
+                foreach (var g in ni.GetIPProperties().GatewayAddresses)
+                {
+                    if (g.Address != null && g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                        !g.Address.Equals(IPAddress.Any)) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>取本机对考生可达的网卡地址：优先有默认网关的物理网卡，避免 VMware/Hyper-V/VPN 等虚拟网卡</summary>
         public static string GetLocalIp()
         {
             string best = null;
+            int bestScore = int.MinValue;
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (ni.OperationalStatus != OperationalStatus.Up) continue;
                 if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                bool virtualAdapter = IsVirtualAdapter(ni);
+                bool gateway = HasIPv4Gateway(ni);
+                int baseScore = (gateway ? 100 : 0) + (virtualAdapter ? -500 : 60);
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet ||
+                    ni.NetworkInterfaceType == NetworkInterfaceType.GigabitEthernet) baseScore += 15;
+                else if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) baseScore += 10;
+                try
                 {
-                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                    string ip = ua.Address.ToString();
-                    if (ip.StartsWith("169.254.")) continue;
-                    if (ip.StartsWith("192.168.") || ip.StartsWith("10.")) return ip;
-                    if (best == null) best = ip;
+                    foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        string ip = ua.Address.ToString();
+                        if (ip.StartsWith("169.254.") || ip.StartsWith("127.")) continue;
+                        int score = baseScore;
+                        if (ip.StartsWith("192.168.") || ip.StartsWith("10.")) score += 8;
+                        if (IsPrivate172(ip)) score += 5;
+                        if (score > bestScore) { bestScore = score; best = ip; }
+                    }
                 }
+                catch { }
             }
             return best ?? "127.0.0.1";
+        }
+
+        private static bool IsPrivate172(string ip)
+        {
+            if (!ip.StartsWith("172.")) return false;
+            var parts = ip.Split('.');
+            if (parts.Length != 4) return false;
+            int second;
+            return int.TryParse(parts[1], out second) && second >= 16 && second <= 31;
         }
     }
 }

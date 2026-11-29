@@ -59,6 +59,7 @@
       <a class="nav-item" data-page="sessions" data-short="考" title="考试"><span class="nav-label">考试</span><span class="nav-short">考</span></a>
       <a class="nav-item" data-page="review" data-short="阅" title="阅卷"><span class="nav-label">阅卷</span><span class="nav-short">阅</span></a>
       <a class="nav-item" data-page="scores" data-short="绩" title="成绩"><span class="nav-label">成绩</span><span class="nav-short">绩</span></a>
+      <a class="nav-item" data-page="network" data-short="网" title="网络"><span class="nav-label">网络</span><span class="nav-short">网</span></a>
     </nav>
     <div class="side-foot" id="side-foot"></div>
   </aside>
@@ -279,6 +280,27 @@
             <button class="btn primary" id="btn-export">导出成绩</button>
           </div>
           <div id="score-list" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- 网络 -->
+      <section id="page-network" class="page hidden">
+        <div class="card">
+          <div class="card-head">
+            <h2>网络设置</h2>
+            <span class="hint">选择写进考试码的服务端地址</span>
+            <div class="btn-row">
+              <button class="btn" id="btn-net-refresh">重新检测</button>
+            </div>
+          </div>
+          <div id="net-current" class="net-current"></div>
+          <div class="net-help">服务端会在所有网卡上监听；这里选的是考试码中携带的地址，学生端靠它找到服务器。</div>
+          <div id="net-list" class="net-list"></div>
+          <div id="net-warn" class="net-warn hidden"></div>
+          <div class="net-save">
+            <label class="net-check"><input type="checkbox" id="net-refresh-codes"> 同时重新生成未开始场次的考试码</label>
+            <button class="btn primary" id="btn-net-save">保存并应用</button>
+          </div>
         </div>
       </section>
     </div>
