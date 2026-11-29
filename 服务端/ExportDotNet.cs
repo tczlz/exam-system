@@ -349,12 +349,11 @@ namespace ExamSystem.Server
             try
             {
                 ImagePartType type = ImagePartType.Png;
-                string ext = ".png";
                 using (var probe = System.Drawing.Image.FromStream(new MemoryStream(bytes)))
                 {
-                    if (probe.RawFormat.Guid == ImageFormat.Jpeg.Guid) { type = ImagePartType.Jpeg; ext = ".jpg"; }
-                    else if (probe.RawFormat.Guid == ImageFormat.Gif.Guid) { type = ImagePartType.Gif; ext = ".gif"; }
-                    else if (probe.RawFormat.Guid == ImageFormat.Bmp.Guid) { type = ImagePartType.Bmp; ext = ".bmp"; }
+                    if (probe.RawFormat.Guid == ImageFormat.Jpeg.Guid) { type = ImagePartType.Jpeg; }
+                    else if (probe.RawFormat.Guid == ImageFormat.Gif.Guid) { type = ImagePartType.Gif; }
+                    else if (probe.RawFormat.Guid == ImageFormat.Bmp.Guid) { type = ImagePartType.Bmp; }
                 }
                 var part = main.AddImagePart(type);
                 string relId = main.GetIdOfPart(part);
@@ -564,7 +563,7 @@ namespace ExamSystem.Server
                 }
                 foot.AddText(" / " + ScoreText(Conv.Get<decimal>(data, "paperMax", 0m)));
 
-                var renderer = new PdfDocumentRenderer(true, PdfFontEmbedding.Always);
+                var renderer = new PdfDocumentRenderer();
                 renderer.Document = doc;
                 renderer.RenderDocument();
                 using (var ms = new MemoryStream())

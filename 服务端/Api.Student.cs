@@ -97,9 +97,9 @@ namespace ExamSystem.Server
             var rows = Db.Query("SELECT Id,Status FROM Classes WHERE Id=@p0", id);
             if (rows.Count == 0) { Fail(ctx, "班级不存在"); return; }
             var cur = Db.Val<string>(rows[0], "Status");
-            if (cur != "active") { Fail(ctx, "只有正常状态的班级才能归档"); return; }
+            if (cur != "active") { Fail(ctx, "只有正常状态的班级才能停用"); return; }
             var running = CountClassInRunningSession(id);
-            if (running > 0) { Fail(ctx, "该班级有考生正在进行中的考试，暂不能归档"); return; }
+            if (running > 0) { Fail(ctx, "该班级有考生正在进行中的考试，暂不能停用"); return; }
             Db.ExecBoth("UPDATE Classes SET Status='archived', ArchivedAt=GETDATE() WHERE Id=@p0", id);
             Db.Log("归档班级 Id=" + id);
             Ok(ctx, null);

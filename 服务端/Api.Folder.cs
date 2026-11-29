@@ -473,7 +473,7 @@ namespace ExamSystem.Server
                                              WHERE pi.QuestionId=@p0", id);
                     if (Convert.ToInt32(used[0]["n"]) > 0)
                     {
-                        Fail(ctx, "第 " + id + " 题已被考试场次使用（" + used[0]["n"] + " 次），为保住阅卷与归档数据，不能彻底删除；可先删除相关场次再清空");
+                        Fail(ctx, "第 " + id + " 题已被考试场次使用（" + used[0]["n"] + " 次），为保住阅卷与考试数据，不能彻底删除；可先删除相关场次再清空");
                         return;
                     }
                 }

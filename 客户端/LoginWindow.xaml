@@ -56,9 +56,16 @@
                 <Button x:Name="BtnLogin" Content="进入考场" Style="{StaticResource PrimaryButton}"
                         Height="46" Margin="0,22,0,0" Click="BtnLogin_Click"/>
 
+                <TextBlock x:Name="TxtLocalIp" FontSize="12" FontWeight="SemiBold" Foreground="#344054"
+                           Margin="0,10,0,0" TextAlignment="Center" TextWrapping="Wrap"
+                           Text="本机 IP：识别中…"/>
+
                 <TextBlock x:Name="TxtMsg" FontSize="12" Foreground="#E5484D" Margin="0,12,0,0"
                            TextWrapping="Wrap" TextAlignment="Center"/>
             </StackPanel>
         </Border>
+
+        <TextBlock Grid.Row="1" Text="β0.0.1" FontSize="12" Foreground="#000000"
+                   HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8"/>
     </Grid>
 </Window>

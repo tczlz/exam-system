@@ -93,6 +93,7 @@ namespace ExamSystem.Server
             Db.Init(Cfg.DbConn, Cfg.BakConn);
             using (var c = Db.OpenMain()) Db.SeedTeacher(c);
             Console.WriteLine("数据库就绪: " + Db.MainDb + " / 备份副本: " + Db.BakDb);
+            BackupSvc.MigrateLegacyRootSnapshots();
 
             StartListener();
 
@@ -253,11 +254,16 @@ namespace ExamSystem.Server
                 try
                 {
                     var now = DateTime.Now;
-                    var list = Db.Query("SELECT Id,Status,StartAt,EndAt FROM Sessions WHERE Status IN ('scheduled','running')");
+                    var list = Db.Query("SELECT Id,Status,StartAt,EndAt FROM Sessions WHERE Status IN ('scheduled','running','paused','finished','archived')");
                     foreach (var row in list)
                     {
                         int id = Db.Val<int>(row, "Id");
                         string st = Db.Val<string>(row, "Status");
+                        if (st == "archived")
+                        {
+                            Api.TryAutoReviewArchive(id);
+                            continue;
+                        }
                         if (st == "scheduled")
                         {
                             var startAt = DateTime.Parse(Db.Val<string>(row, "StartAt"));
@@ -265,6 +271,9 @@ namespace ExamSystem.Server
                         }
                         else
                         {
+                            // 开考30分钟缺考判定 + 全员完成后自动归档
+                            Api.TryAutoCompleteExam(id);
+                            if (st != "running") continue;
                             string endAtS = Db.Val<string>(row, "EndAt");
                             if (!string.IsNullOrEmpty(endAtS) && DateTime.Parse(endAtS) <= now) Api.FinishSession(id);
                         }

@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title></title>
+<link rel="stylesheet" href="/style.css">
+<style>
+body.arc-body{height:100%;background:#f2f5fa}
+body.locked .arc-top,body.locked .arc-wrap{visibility:hidden}
+.arc-lock{position:fixed;inset:0;background:#f2f5fa;display:none;align-items:center;justify-content:center;z-index:40}
+body.locked .arc-lock{display:flex}
+.arc-lock-box{display:flex;align-items:center;gap:8px;padding:8px;border-radius:80px;background:#fff;box-shadow:0 12px 40px rgba(28,45,76,.12);border:1px solid #e4e9f1}
+.arc-lock-mark{width:28px;height:28px;border-radius:50%;background:#eaf1ff;position:relative;flex-shrink:0}
+.arc-lock-mark:before{content:"";position:absolute;left:9px;top:9px;width:10px;height:10px;border:2px solid #2f7ff0;border-radius:50%}
+.arc-lock-mark:after{content:"";position:absolute;left:13px;top:17px;width:2px;height:7px;background:#2f7ff0}
+#arc-lock-pwd{width:190px;height:38px;border:0;border-bottom:1px solid #dfe5ee;outline:none;padding:0 8px;font-size:16px;letter-spacing:2px;color:#1e2a3c;background:transparent}
+#arc-lock-pwd.bad{border-bottom-color:#e5484d;animation:arcbad .18s 2}
+@keyframes arcbad{50%{transform:translateX(2px)}}
+#arc-lock-btn{width:38px;height:38px;border:0;border-radius:50%;background:#2f7ff0;cursor:pointer;position:relative;flex-shrink:0}
+#arc-lock-btn:after{content:"";position:absolute;left:13px;top:12px;width:10px;height:10px;border-top:2px solid #fff;border-right:2px solid #fff;transform:rotate(45deg)}
+#arc-lock-btn:disabled{opacity:.6}
+.flabel{font-size:10px;color:#2f7ff0;background:#eef5ff;border-radius:4px;padding:1px 4px;margin-left:2px}
+.arc-body .arc-top{height:64px;background:linear-gradient(110deg,#1d2a44,#25395f);color:#fff;display:flex;align-items:center;justify-content:space-between;padding:0 24px;box-shadow:0 2px 12px rgba(20,38,70,.18)}
+.arc-brand{display:flex;align-items:center;gap:12px}
+.arc-mark{width:36px;height:36px;border-radius:10px;background:#3a7cf0;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:17px;box-shadow:0 4px 10px rgba(47,127,240,.35)}
+.arc-brand b{display:block;font-size:16px;letter-spacing:.5px}
+.arc-brand small{display:block;font-size:11px;color:#aebbd2;margin-top:3px;letter-spacing:.5px}
+.arc-actions{display:flex;align-items:center;gap:14px}
+.arc-summary{font-size:12px;color:#b9c6db}
+.btn-ghost{height:32px;padding:0 14px;border:1px solid rgba(255,255,255,.2);border-radius:7px;background:rgba(255,255,255,.08);color:#fff;font-size:12px;cursor:pointer}
+.btn-ghost:hover{background:rgba(255,255,255,.15)}
+.arc-wrap{display:flex;height:calc(100% - 64px);min-height:0}
+.arc-side{width:310px;flex-shrink:0;background:#fff;border-right:1px solid #e5e8ee;display:flex;flex-direction:column;min-height:0}
+.arc-side-head{padding:18px 18px 10px;display:flex;align-items:center;justify-content:space-between}
+.arc-side-head b{font-size:14px}
+.arc-side-head span{font-size:11px;color:#8a94a6;background:#f0f3f8;border-radius:10px;padding:2px 8px}
+.arc-search{margin:0 14px 10px;height:34px;border:1px solid #e2e7ef;border-radius:8px;padding:0 10px;font-size:12px;outline:none;background:#f8fafc}
+.arc-search:focus{border-color:#2f7ff0;background:#fff}
+.arc-list{flex:1;overflow:auto;padding:0 10px 14px}
+.arc-session{display:block;width:100%;text-align:left;border:0;background:transparent;border-radius:9px;padding:11px 12px;margin-bottom:6px;cursor:pointer;border-left:3px solid transparent}
+.arc-session:hover{background:#f6f9ff}
+.arc-session.active{background:#edf4ff;border-left-color:#2f7ff0}
+.arc-session .t{font-size:13px;font-weight:600;color:#20242c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arc-session .s{font-size:11px;color:#7c8798;margin-top:5px;line-height:1.5}
+.arc-session .badge{display:inline-block;font-size:10px;border-radius:5px;padding:1px 5px;margin-right:4px;background:#e9f8f0;color:#0d8a54;font-weight:500}
+.arc-session .badge.review{background:#fff4e8;color:#b56a12}
+.arc-main{flex:1;min-width:0;overflow:auto;padding:22px 24px 40px}
+.arc-empty{margin:90px auto;text-align:center;color:#8a94a6;font-size:13px;line-height:2}
+.arc-empty .big{font-size:38px;color:#c5d0e1;margin-bottom:6px}
+.arc-detail-head{background:#fff;border:1px solid #e4e9f1;border-radius:12px;padding:18px 20px;margin-bottom:16px}
+.arc-detail-head h2{margin:0;font-size:18px;color:#1e2a3c}
+.arc-detail-head .meta{margin-top:7px;color:#7a8699;font-size:12px;line-height:1.9}
+.arc-detail-head .meta b{color:#2f7ff0;font-weight:600}
+.arc-section-title{font-size:13px;font-weight:600;color:#344054;margin:20px 0 9px;display:flex;align-items:center;gap:8px}
+.arc-section-title .line{height:1px;flex:1;background:#e7ebf2}
+.arc-record{background:#fff;border:1px solid #e5e9f0;border-radius:10px;margin-bottom:10px;overflow:hidden}
+.arc-record-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:13px 16px;border-bottom:1px solid #f0f3f8}
+.arc-record-head .who{font-size:13px;font-weight:600;color:#20242c}
+.arc-record-head .who span{font-weight:400;color:#8a94a6;font-size:11px;margin-left:6px}
+.arc-record-head .when{font-size:11px;color:#8a94a6;text-align:right;line-height:1.7;white-space:nowrap}
+.phase{display:inline-block;font-size:10px;border-radius:5px;padding:2px 6px;margin-right:6px;vertical-align:1px;background:#eaf2ff;color:#2368c8}
+.phase.exam{background:#eaf8f1;color:#0e8a55}
+.phase.review{background:#fff1e3;color:#b36a16}
+.arc-files{display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px 13px;background:#fbfcfe}
+.arc-file{display:inline-flex;align-items:center;gap:6px;border:1px solid #e2e7ef;background:#fff;border-radius:6px;padding:5px 8px;font-size:11px;color:#475467}
+.arc-file .sz{color:#98a2b3;font-size:10px}
+.arc-file button{border:0;background:transparent;color:#2f7ff0;font-size:11px;cursor:pointer;padding:0 1px}
+.arc-file button:hover{text-decoration:underline}
+.arc-file .miss{color:#e5484d;font-size:11px}
+.arc-record .path{padding:0 16px 11px;font-size:10px;color:#9aa4b2;word-break:break-all;background:#fbfcfe}
+.arc-backup{background:#fff;border:1px solid #e5e9f0;border-radius:10px;margin-bottom:10px;padding:13px 16px}
+.arc-backup .bhead{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:600}
+.arc-backup .bhead span{font-size:11px;color:#8a94a6;font-weight:400}
+.arc-backup .bpath{font-size:10px;color:#9aa4b2;margin:6px 0 8px;word-break:break-all}
+.arc-backup .bfiles{display:flex;flex-direction:column;gap:4px;max-height:260px;overflow:auto}
+.arc-backup .bfile{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;color:#475467;padding:4px 6px;border-radius:4px}
+.arc-backup .bfile:hover{background:#f7f9fc}
+.arc-backup .bfile .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arc-backup .bfile button{border:0;background:transparent;color:#2f7ff0;font-size:11px;cursor:pointer;flex-shrink:0}
+.arc-modal{position:fixed;inset:0;background:rgba(17,24,39,.55);display:none;align-items:center;justify-content:center;z-index:20;padding:24px}
+.arc-modal.show{display:flex}
+.arc-modal-card{width:min(900px,100%);max-height:86vh;background:#fff;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.25)}
+.arc-modal-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid #e8edf4}
+.arc-modal-head b{font-size:14px}
+.arc-modal-head button{border:0;background:#f1f4f9;border-radius:6px;width:28px;height:28px;font-size:18px;cursor:pointer;color:#667085}
+.arc-modal-body{padding:16px 18px;overflow:auto;background:#fbfcfe}
+.arc-modal-body pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:Consolas,"Microsoft YaHei",monospace;font-size:12px;line-height:1.8;color:#344054}
+.arc-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#1f2937;color:#fff;font-size:12px;padding:9px 16px;border-radius:8px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:30}
+.arc-toast.show{opacity:1}
+@media (max-width:760px){
+  .arc-side{width:220px}.arc-top{padding:0 14px}.arc-wrap{height:calc(100% - 64px)}
+  .arc-main{padding:14px}.arc-detail-head{padding:14px}
+}
+</style>
+</head>
+<body class="arc-body locked">
+<div class="arc-lock" id="arc-lock">
+  <div class="arc-lock-box">
+    <div class="arc-lock-mark"></div>
+    <input id="arc-lock-pwd" type="password" autocomplete="off" spellcheck="false" aria-label="access">
+    <button id="arc-lock-btn" type="button" aria-label="enter"></button>
+  </div>
+</div>
+<header class="arc-top">
+  <div class="arc-brand">
+    <div class="arc-mark">归</div>
+    <div><b>归档回看</b><small>只读 · 教师端 · 全部归档</small></div>
+  </div>
+  <div class="arc-actions">
+    <div class="arc-summary" id="arc-summary">正在读取…</div>
+    <button class="btn-ghost" id="btn-refresh" type="button">刷新</button>
+  </div>
+</header>
+
+<main class="arc-wrap">
+  <aside class="arc-side">
+    <div class="arc-side-head"><b>场次归档</b><span id="arc-count">0</span></div>
+    <input class="arc-search" id="arc-search" placeholder="搜索场次或试卷">
+    <div class="arc-list" id="arc-list"></div>
+  </aside>
+  <section class="arc-main">
+    <div class="arc-empty" id="arc-empty"><div class="big">▤</div>正在读取归档数据…</div>
+    <div id="arc-detail" class="hidden"></div>
+  </section>
+</main>
+
+<div class="arc-modal" id="arc-modal">
+  <div class="arc-modal-card">
+    <div class="arc-modal-head"><b id="arc-modal-title">归档文件</b><button type="button" id="arc-modal-close">×</button></div>
+    <div class="arc-modal-body"><pre id="arc-preview"></pre></div>
+  </div>
+</div>
+<div class="arc-toast" id="arc-toast"></div>
+<script src="/archives.js"></script>
+</body>
+</html>

@@ -307,7 +307,8 @@ namespace ExamSystem.Server
             {
                 var dir = System.IO.Path.Combine(Program.Cfg.BackupRoot, subDir);
                 System.IO.Directory.CreateDirectory(dir);
-                var file = System.IO.Path.Combine(dir, "数据库_" + tag + ".db");
+                bool rootLevel = string.IsNullOrEmpty(subDir);
+                var file = System.IO.Path.Combine(dir, rootLevel ? "db.tmp" : "数据库_" + tag + ".db");
 
                 // 保证 WAL 中的数据已经合并到主库文件，再复制。
                 using (var c = Db.OpenMain())
@@ -316,6 +317,26 @@ namespace ExamSystem.Server
                 }
                 var mainPath = new SQLiteConnectionStringBuilder(Db.MainConn).DataSource;
                 System.IO.File.Copy(mainPath, file, true);
+
+                if (rootLevel)
+                {
+                    // 定时数据库快照也只保留数字目录与数字压缩包，不再留下明文的数据库文件。
+                    var digits = DigitsOnly(tag);
+                    if (digits.Length == 0) digits = DateTime.Now.ToString("yyyyMMddHHmmss");
+                    var pkgDir = System.IO.Path.Combine(dir, digits);
+                    ArchiveStorage.WritePackage(pkgDir, new List<ArchiveBlob>
+                    {
+                        new ArchiveBlob("1", System.IO.File.ReadAllBytes(file))
+                    });
+                    try { System.IO.File.Delete(file); } catch { }
+                    var pkg = ArchiveStorage.PackagePath(pkgDir);
+                    var pkgSize = new System.IO.FileInfo(pkg).Length;
+                    var pkgSha = FileStore.Sha256File(pkg);
+                    using (var c = Db.OpenMain())
+                        Db.Exec(c, "INSERT INTO BackupLogs(Kind,Path,SizeBytes,Sha256) VALUES(@p0,@p1,@p2,@p3)", "数据库快照", pkg, pkgSize, pkgSha);
+                    Db.Log("数据库快照完成: " + pkg);
+                    return pkg;
+                }
 
                 var sha = FileStore.Sha256File(file);
                 var size = new System.IO.FileInfo(file).Length;
@@ -335,6 +356,51 @@ namespace ExamSystem.Server
                 catch { }
                 return null;
             }
+        }
+
+        private static string DigitsOnly(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            var sb = new StringBuilder();
+            foreach (var ch in text) if (ch >= '0' && ch <= '9') sb.Append(ch);
+            return sb.ToString();
+        }
+
+        /// <summary>把旧版根目录下中文命名的数据库快照迁移为数字目录 + 数字加密包。</summary>
+        public static void MigrateLegacyRootSnapshots()
+        {
+            try
+            {
+                var root = Program.Cfg.BackupRoot;
+                if (string.IsNullOrEmpty(root) || !System.IO.Directory.Exists(root)) return;
+                foreach (var old in System.IO.Directory.GetFiles(root, "数据库_*.db", System.IO.SearchOption.TopDirectoryOnly))
+                {
+                    try
+                    {
+                        var digits = DigitsOnly(System.IO.Path.GetFileNameWithoutExtension(old));
+                        if (digits.Length == 0) digits = DateTime.Now.ToString("yyyyMMddHHmmss");
+                        var pkgDir = System.IO.Path.Combine(root, digits);
+                        var n = 1;
+                        while (System.IO.Directory.Exists(pkgDir) && System.IO.File.Exists(System.IO.Path.Combine(pkgDir, "1")))
+                        {
+                            pkgDir = System.IO.Path.Combine(root, digits + n.ToString());
+                            n++;
+                        }
+                        ArchiveStorage.WritePackage(pkgDir, new List<ArchiveBlob>
+                        {
+                            new ArchiveBlob("1", System.IO.File.ReadAllBytes(old))
+                        });
+                        try
+                        {
+                            System.IO.File.SetAttributes(old, System.IO.FileAttributes.Normal);
+                            System.IO.File.Delete(old);
+                        }
+                        catch { }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         /// <summary>原始文件区全量镜像到备份目录，并生成文件清单（含校验值）</summary>
@@ -367,6 +433,104 @@ namespace ExamSystem.Server
             catch (Exception ex)
             {
                 Db.Log("原始文件镜像失败: " + ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 生成某个阶段的独立备份包：数据库快照 + 本场答案归档 + 违规截屏 + 登录截图 + 原始文件。
+        /// 备份文件全部设为只读，供考试完成和阅卷完成两个阶段分别留存。
+        /// </summary>
+        public static string CreateSessionBundle(int sessionId, string phase, string subDir, string tag)
+        {
+            try
+            {
+                var dir = System.IO.Path.Combine(Program.Cfg.BackupRoot, subDir);
+                System.IO.Directory.CreateDirectory(dir);
+                var dbFile = DbSnapshot(subDir, tag);
+                var manifest = new StringBuilder();
+                manifest.AppendLine("归档阶段\t" + phase);
+                manifest.AppendLine("场次\tS" + sessionId.ToString("D3"));
+                manifest.AppendLine("生成时间\t" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                manifest.AppendLine("文件\t大小\tSHA256");
+                if (!string.IsNullOrEmpty(dbFile))
+                    manifest.AppendLine("数据库_" + tag + ".db\t" + new System.IO.FileInfo(dbFile).Length + "\t" + FileStore.Sha256File(dbFile));
+
+                var dataRoot = Program.Cfg.DataRoot;
+                var items = new[]
+                {
+                    new { Src = System.IO.Path.Combine(dataRoot, "答案归档", FileStore.SessionTag(sessionId)), Dst = System.IO.Path.Combine("答案归档", FileStore.SessionTag(sessionId)) },
+                    new { Src = System.IO.Path.Combine(dataRoot, "违规截屏", FileStore.SessionTag(sessionId)), Dst = System.IO.Path.Combine("违规截屏", FileStore.SessionTag(sessionId)) },
+                    new { Src = System.IO.Path.Combine(dataRoot, "登录截图", FileStore.SessionTag(sessionId)), Dst = System.IO.Path.Combine("登录截图", FileStore.SessionTag(sessionId)) },
+                    new { Src = System.IO.Path.Combine(dataRoot, "原始文件"), Dst = "原始文件" }
+                };
+                int count = 0;
+                foreach (var item in items)
+                {
+                    if (!System.IO.Directory.Exists(item.Src)) continue;
+                    foreach (var f in System.IO.Directory.GetFiles(item.Src, "*", System.IO.SearchOption.AllDirectories))
+                    {
+                        var relInSrc = f.Substring(item.Src.Length).TrimStart('\\');
+                        var dst = System.IO.Path.Combine(dir, item.Dst, relInSrc);
+                        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dst));
+                        System.IO.File.Copy(f, dst, true);
+                        var relToData = f.Substring(dataRoot.Length).TrimStart('\\');
+                        manifest.AppendLine(relToData + "\t" + new System.IO.FileInfo(f).Length + "\t" + FileStore.Sha256File(f));
+                        count++;
+                    }
+                }
+                var manifestFile = System.IO.Path.Combine(dir, "文件清单_" + tag + ".txt");
+                System.IO.File.WriteAllText(manifestFile, manifest.ToString(), Encoding.UTF8);
+
+                // 独立备份也收敛为一个数字命名的加密压缩包，目录内不再保留明文数据文件。
+                var blobs = new List<ArchiveBlob>();
+                blobs.Add(new ArchiveBlob("1", Encoding.UTF8.GetBytes(manifest.ToString())));
+                var rawFiles = System.IO.Directory.GetFiles(dir, "*", System.IO.SearchOption.AllDirectories);
+                int entryNo = 2;
+                foreach (var f in rawFiles)
+                {
+                    if (string.Equals(f, ArchiveStorage.PackagePath(dir), StringComparison.OrdinalIgnoreCase)) continue;
+                    try { blobs.Add(new ArchiveBlob(entryNo.ToString(), System.IO.File.ReadAllBytes(f))); entryNo++; }
+                    catch { }
+                }
+                ArchiveStorage.WritePackage(dir, blobs);
+
+                foreach (var f in rawFiles)
+                {
+                    try
+                    {
+                        if (string.Equals(f, ArchiveStorage.PackagePath(dir), StringComparison.OrdinalIgnoreCase)) continue;
+                        System.IO.File.SetAttributes(f, System.IO.FileAttributes.Normal);
+                        System.IO.File.Delete(f);
+                    }
+                    catch { }
+                }
+                try
+                {
+                    var dirs = System.IO.Directory.GetDirectories(dir, "*", System.IO.SearchOption.AllDirectories);
+                    Array.Sort(dirs);
+                    Array.Reverse(dirs);
+                    foreach (var d in dirs)
+                    {
+                        try { if (System.IO.Directory.GetFileSystemEntries(d).Length == 0) System.IO.Directory.Delete(d, false); } catch { }
+                    }
+                }
+                catch { }
+
+                using (var c = Db.OpenMain())
+                    Db.Exec(c, "INSERT INTO BackupLogs(Kind,Path,SizeBytes,Sha256) VALUES(@p0,@p1,NULL,NULL)", phase + "独立备份", dir);
+                Db.Log(phase + "独立备份完成，共 " + count + " 个数据文件: " + dir);
+                return dir;
+            }
+            catch (Exception ex)
+            {
+                Db.Log(phase + "独立备份失败: " + ex.Message);
+                try
+                {
+                    using (var c = Db.OpenMain())
+                        Db.Exec(c, "INSERT INTO BackupLogs(Kind,Path,SizeBytes,Sha256) VALUES(@p0,@p1,NULL,NULL)", phase + "备份失败", ex.Message);
+                }
+                catch { }
                 return null;
             }
         }

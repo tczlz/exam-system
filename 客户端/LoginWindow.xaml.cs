@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
+using ExamSystem.Common;
 
 namespace ExamSystem.Client
 {
@@ -23,6 +25,7 @@ namespace ExamSystem.Client
                     ChkRemember.IsChecked = true;
                 }
                 else ChkRemember.IsChecked = true;
+                TxtLocalIp.Text = "本机 IP：" + Guard.LocalIPv4;
                 TxtCode.Focus();
             };
         }
@@ -77,7 +80,7 @@ namespace ExamSystem.Client
             try
             {
                 var api = new ClientApi();
-                await Task.Run(() => api.Connect(code, stu, pwd, Guard.MachineName));
+                var conn = await Task.Run(() => api.Connect(code, stu, pwd, Guard.MachineName));
 
                 // 本机是否留有旧缓存需要清除
                 var st = await Task.Run(() => api.GetState());
@@ -97,6 +100,58 @@ namespace ExamSystem.Client
                 {
                     MessageBox.Show("本场考试已结束。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
+                }
+
+                // 登录界面只显示本机 IP；第一次成功登录先留档，再进入考试。
+                TxtLocalIp.Text = "本机 IP：" + Guard.LocalIPv4ForUrl(api.BaseUrl);
+                TxtPwd.Password = "";
+                UpdateLayout();
+                await Task.Delay(120);
+                var initialShot = await Task.Run(() => Guard.CaptureBase64());
+                if (string.IsNullOrWhiteSpace(initialShot))
+                {
+                    TxtMsg.Text = "登录界面截图失败，请重试";
+                    return;
+                }
+                var initialLocal = SaveLoginShot(initialShot, "初始登录", 1);
+                bool initialOk = false;
+                Exception initialErr = null;
+                for (int i = 0; i < 3; i++)
+                {
+                    try
+                    {
+                        await Task.Run(() => api.ReportLoginShot(initialShot, initialLocal ?? ""));
+                        initialOk = true;
+                        break;
+                    }
+                    catch (Exception ex) { initialErr = ex; await Task.Delay(1000); }
+                }
+                if (!initialOk)
+                {
+                    TxtMsg.Text = "登录截图上传失败：" + (initialErr == null ? "网络异常" : initialErr.Message);
+                    return;
+                }
+
+                if (ClientApi.B(conn, "loginAnomaly"))
+                {
+                    var behaviorId = ClientApi.I(conn, "loginBehaviorId");
+                    var anomalyShots = new List<object>();
+                    for (int i = 1; i <= 2; i++)
+                    {
+                        if (i > 1) await Task.Delay(400);
+                        var b64 = await Task.Run(() => Guard.CaptureBase64());
+                        if (string.IsNullOrWhiteSpace(b64)) continue;
+                        anomalyShots.Add(new Dictionary<string, object>
+                        {
+                            { "base64", b64 },
+                            { "clientPath", SaveLoginShot(b64, "登录异常", i) ?? "" }
+                        });
+                    }
+                    for (int i = 0; i < 3 && anomalyShots.Count > 0; i++)
+                    {
+                        try { await Task.Run(() => api.ReportLoginAnomalyShots(behaviorId, anomalyShots)); break; }
+                        catch { await Task.Delay(1000); }
+                    }
                 }
 
                 if (ChkRemember.IsChecked == true)
@@ -119,6 +174,20 @@ namespace ExamSystem.Client
                 BtnLogin.IsEnabled = true;
                 BtnLogin.Content = "进入考场";
             }
+        }
+
+        private static string SaveLoginShot(string base64, string kind, int seq)
+        {
+            try
+            {
+                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ExamSystem", "登录截图", DateTime.Now.ToString("yyyyMMdd"), kind);
+                Directory.CreateDirectory(dir);
+                var file = Path.Combine(dir, DateTime.Now.ToString("HHmmssfff") + "_" + seq + ".png");
+                File.WriteAllBytes(file, Convert.FromBase64String(base64));
+                return file;
+            }
+            catch { return null; }
         }
     }
 }

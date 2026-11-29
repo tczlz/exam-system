@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -32,9 +34,15 @@ namespace ExamSystem.Client
         private readonly HashSet<int> _dirty = new HashSet<int>();
         private readonly Queue<object> _violations = new Queue<object>();
 
-        private DispatcherTimer _tick, _heartbeat, _save, _poll;
+        private DispatcherTimer _tick, _heartbeat, _save, _poll, _devices;
         private int _remaining = -1;
-        private bool _loaded, _submitted, _loadingUi, _saving, _offline, _paused;
+        private bool _loaded, _submitted, _loadingUi, _saving, _offline, _paused, _locked, _capturing, _exitReported;
+        private HashSet<string> _knownUsb = new HashSet<string>();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
         private string CacheKey
         {
@@ -63,6 +71,9 @@ namespace ExamSystem.Client
             _poll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             _poll.Tick += (s, e) => PollAsync();
 
+            _devices = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+            _devices.Tick += (s, e) => CheckUsb();
+
             Loaded += async (s, e) => await StartAsync();
             Deactivated += (s, e) => OnWindowDeactivated();
             Closing += OnClosing;
@@ -73,6 +84,17 @@ namespace ExamSystem.Client
         private async Task StartAsync()
         {
             UpdateNet(true);
+            try
+            {
+                var st = await Task.Run(() => _api.GetState());
+                if (ClientApi.B(st, "locked"))
+                {
+                    ApplyViolationLock(st);
+                    _poll.Start();
+                    return;
+                }
+            }
+            catch { }
             var status = ClientApi.S(_state, "status");
             if (status == "paused")
             {
@@ -99,6 +121,27 @@ namespace ExamSystem.Client
             {
                 var st = await Task.Run(() => _api.GetState());
                 var status = ClientApi.S(st, "status");
+                if (ClientApi.B(st, "needsClear"))
+                {
+                    var removed = LocalCache.ClearAll();
+                    try { await Task.Run(() => _api.ClearReceipt(true, "考试端收到清除指令，删除缓存 " + removed + " 个文件")); } catch { }
+                }
+                if (ClientApi.B(st, "locked"))
+                {
+                    ApplyViolationLock(st);
+                    return;
+                }
+                if (_locked)
+                {
+                    _locked = false;
+                    UnlockPanel.Visibility = Visibility.Collapsed;
+                    if (status == "running")
+                    {
+                        SetExamLocked(false);
+                        ShowMask(false);
+                        if (_loaded) _tick.Start();
+                    }
+                }
                 if (status == "running")
                 {
                     if (!_loaded || _paused)
@@ -149,6 +192,12 @@ namespace ExamSystem.Client
             try
             {
                 var st = await Task.Run(() => _api.GetState());
+                if (ClientApi.B(st, "locked"))
+                {
+                    ApplyViolationLock(st);
+                    _poll.Start();
+                    return;
+                }
                 if (ClientApi.B(st, "submitted"))
                 {
                     _poll.Stop();
@@ -218,6 +267,8 @@ namespace ExamSystem.Client
 
                 _loaded = true;
                 _paused = false;
+                _knownUsb = RemovableDrives();
+                _devices.Start();
                 _tick.Start();
                 _heartbeat.Start();
                 _poll.Start();
@@ -870,21 +921,195 @@ namespace ExamSystem.Client
 
         private void OnWindowDeactivated()
         {
-            if (!_loaded || _submitted) return;
-            var detail = "窗口失去焦点 " + DateTime.Now.ToString("HH:mm:ss");
-            _violations.Enqueue(new Dictionary<string, object> { { "type", "切换窗口" }, { "detail", detail } });
-            TxtStatus.Text = "已记录：切出考试窗口（" + DateTime.Now.ToString("HH:mm:ss") + "）";
-            ReportViolationWithShot("切换窗口", detail);
+            if (!_loaded || _submitted || _locked || _capturing) return;
+            var type = DetectForegroundAnomaly();
+            if (type == null) return;
+            var detail = type + " " + DateTime.Now.ToString("HH:mm:ss");
+            StartViolationCapture(type, detail);
         }
 
-        private async void ReportViolationWithShot(string type, string detail)
+        private static string DetectForegroundAnomaly()
         {
             try
             {
-                var shot = await Task.Run(() => Guard.CaptureBase64());
-                await Task.Run(() => _api.ReportViolation(type, detail, shot));
+                var h = GetForegroundWindow();
+                if (h == IntPtr.Zero) return null;
+                uint pid = 0;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid == 0) return null;
+                var name = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+                if (name == "examsystem.client" || name == "examsystem") return null;
+
+                if (name.Contains("chrome") || name.Contains("msedge") || name.Contains("firefox")
+                    || name.Contains("iexplore") || name.Contains("opera") || name.Contains("brave")
+                    || name.Contains("360se") || name.Contains("360chrome") || name.Contains("sogouexplorer")
+                    || name.Contains("qqbrowser") || name.Contains("browser"))
+                    return "打开浏览器";
+
+                if (name == "winword" || name == "wps" || name == "et" || name == "wpp")
+                    return "打开Word文档";
+
+                if (name.Contains("acrord") || name.Contains("acrobat") || name.Contains("foxit")
+                    || name.Contains("pdf"))
+                    return "打开PDF文档";
+
+                if (name == "notepad" || name.Contains("notepad++") || name == "sublime_text"
+                    || name == "code" || name == "gvim" || name == "vim" || name == "ultraedit")
+                    return "打开文本文档";
             }
-            catch { /* 取证失败不影响答题 */ }
+            catch { }
+            return null;
+        }
+
+        private static HashSet<string> RemovableDrives()
+        {
+            var set = new HashSet<string>();
+            try
+            {
+                foreach (var d in DriveInfo.GetDrives())
+                {
+                    if (d.DriveType != DriveType.Removable) continue;
+                    try { if (d.IsReady) set.Add(d.Name.ToUpperInvariant()); } catch { }
+                }
+            }
+            catch { }
+            return set;
+        }
+
+        private void CheckUsb()
+        {
+            if (!_loaded || _submitted || _locked || _capturing) return;
+            var now = RemovableDrives();
+            foreach (var d in now)
+            {
+                if (!_knownUsb.Contains(d))
+                {
+                    _knownUsb = now;
+                    StartViolationCapture("使用USB存储器", "检测到可移动存储设备 " + d + " " + DateTime.Now.ToString("HH:mm:ss"));
+                    return;
+                }
+            }
+            _knownUsb = now;
+        }
+
+        private async void StartViolationCapture(string type, string detail)
+        {
+            if (_capturing || _locked || _submitted || !_loaded) return;
+            _capturing = true;
+            TxtStatus.Text = "检测到异常：" + type + "，正在取证";
+            var shots = new List<object>();
+            try
+            {
+                for (int i = 1; i <= 4; i++)
+                {
+                    if (i > 1) await Task.Delay(15000);
+                    if (_submitted) break;
+                    string b64 = null;
+                    try { b64 = await Task.Run(() => Guard.CaptureBase64()); }
+                    catch { }
+                    if (string.IsNullOrWhiteSpace(b64)) continue;
+                    var local = SaveLocalShot(b64, type, i);
+                    shots.Add(new Dictionary<string, object>
+                    {
+                        { "base64", b64 },
+                        { "clientPath", local ?? "" }
+                    });
+                    TxtStatus.Text = "异常取证：已保存截图 " + i + " / 4";
+                }
+
+                Exception last = null;
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    try
+                    {
+                        var res = await Task.Run(() => _api.ReportViolationBatch(type, detail, shots));
+                        if (ClientApi.B(res, "locked"))
+                        {
+                            var st = await Task.Run(() => _api.GetState());
+                            ApplyViolationLock(st);
+                        }
+                        last = null;
+                        break;
+                    }
+                    catch (Exception ex) { last = ex; await Task.Delay(2000); }
+                }
+                if (last != null)
+                {
+                    TxtStatus.Text = "异常记录上传失败，截图已存本机；请立即联系监考教师";
+                }
+                else
+                {
+                    TxtStatus.Text = "异常已记录，等待监考教师处理";
+                }
+            }
+            finally { _capturing = false; }
+        }
+
+        private string SaveLocalShot(string base64, string type, int seq)
+        {
+            try
+            {
+                var safeType = type.Replace("\\", "_").Replace("/", "_").Replace(":", "_").Replace("*", "_")
+                    .Replace("?", "_").Replace("\"", "_").Replace("<", "_").Replace(">", "_").Replace("|", "_");
+                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ExamSystem", "违规截图", _api.SessionId.ToString(), _api.StudentCode, safeType);
+                Directory.CreateDirectory(dir);
+                var file = Path.Combine(dir, DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + seq + ".png");
+                File.WriteAllBytes(file, Convert.FromBase64String(base64));
+                return file;
+            }
+            catch (Exception ex) { Dbg("本地截图保存失败: " + ex.Message); return null; }
+        }
+
+        private void ApplyViolationLock(Dictionary<string, object> st)
+        {
+            if (_locked) return;
+            _locked = true;
+            _tick.Stop();
+            SetExamLocked(true);
+            var reason = ClientApi.S(st, "lockReason");
+            ShowMask("检测到异常，答题已锁定",
+                (string.IsNullOrWhiteSpace(reason) ? "考试期间检测到违规行为。" : "异常：" + reason + "。")
+                + "\n请联系监考教师，由教师输入服务器登录密码解锁后继续答题。");
+            UnlockPanel.Visibility = Visibility.Visible;
+            PwdUnlock.Password = "";
+            TxtStatus.Text = "答题已锁定，等待监考教师解锁";
+        }
+
+        private async void BtnUnlock_Click(object sender, RoutedEventArgs e)
+        {
+            if (!_locked) return;
+            var pwd = PwdUnlock.Password;
+            if (string.IsNullOrWhiteSpace(pwd))
+            {
+                MessageBox.Show("请输入服务器登录密码。", "解锁", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            try
+            {
+                await Task.Run(() => _api.Unlock(pwd));
+                PwdUnlock.Password = "";
+                _locked = false;
+                UnlockPanel.Visibility = Visibility.Collapsed;
+                var st = await Task.Run(() => _api.GetState());
+                if (ClientApi.B(st, "locked"))
+                {
+                    ApplyViolationLock(st);
+                    return;
+                }
+                if (ClientApi.S(st, "status") == "running" && _loaded)
+                {
+                    SetExamLocked(false);
+                    ShowMask(false);
+                    _tick.Start();
+                }
+                TxtStatus.Text = "已解锁，可以继续答题";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("解锁失败：" + ex.Message, "解锁", MessageBoxButton.OK, MessageBoxImage.Warning);
+                PwdUnlock.SelectAll();
+            }
         }
 
         // ==================== 计时 ====================
@@ -956,9 +1181,22 @@ namespace ExamSystem.Client
             {
                 try
                 {
-                    await Task.Run(() => _api.Submit(answered, digest));
-                    MessageBox.Show("交卷成功，请带好随身物品离开考场。", "交卷完成", MessageBoxButton.OK, MessageBoxImage.Information);
-                    Close();
+                    var result = await Task.Run(() => _api.Submit(answered, digest));
+                    bool archived = ClientApi.B(result, "archived");
+                    if (archived)
+                    {
+                        // 服务端已把本生数据归档，才清除本机作答缓存；违规截图等证据不删除。
+                        var removed = LocalCache.ClearAll();
+                        try { await Task.Run(() => _api.ClearReceipt(true, "交卷归档后清除缓存 " + removed + " 个文件")); } catch { }
+                        MessageBox.Show("交卷成功，考试数据已归档。\n请带好随身物品离开考场。", "交卷完成", MessageBoxButton.OK, MessageBoxImage.Information);
+                        Close();
+                        return;
+                    }
+
+                    MessageBox.Show("交卷已提交，但归档未完成，暂时不能清除本机数据。\n请留在座位并举手示意监考教师处理。",
+                        "归档未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    TxtStatus.Text = "交卷已提交，等待归档";
+                    _poll.Start();
                     return;
                 }
                 catch (Exception ex)
@@ -1059,10 +1297,32 @@ namespace ExamSystem.Client
 
         private void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
-            if (_submitted || !_loaded) return;
-            var r = MessageBox.Show("尚未交卷，关闭窗口不会自动交卷（作答已保存在本机）。确定离开？",
-                "确认离开", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
-            if (r != MessageBoxResult.OK) e.Cancel = true;
+            if (_exitReported || _submitted || !_loaded) return;
+            if (_capturing)
+            {
+                e.Cancel = true;
+                MessageBox.Show("异常取证尚未完成，请等待“已保存截图 4 / 4”后再退出。", "提示",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            var r = MessageBox.Show("考试中途退出会被记录为异常并锁定账号。\n确定退出？",
+                "确认中途退出", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+            if (r != MessageBoxResult.OK) { e.Cancel = true; return; }
+            e.Cancel = true;
+            ReportExitThenClose();
+        }
+
+        private async void ReportExitThenClose()
+        {
+            TxtStatus.Text = "正在记录中途退出…";
+            try
+            {
+                await Task.Run(() => _api.ReportViolationBatch("中途退出",
+                    "考生关闭考试窗口 " + DateTime.Now.ToString("HH:mm:ss"), new List<object>()));
+            }
+            catch { /* 网络异常时以服务端心跳和本地日志为准 */ }
+            _exitReported = true;
+            Close();
         }
     }
 }

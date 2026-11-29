@@ -6,12 +6,19 @@ let CUR_PAPER = 0;
 let CUR_SESSION_PAPER = 0;
 let RV_REVIEWER_TEXT = 'xxx';
 let RV_REVIEWER_MEDIA = 0;
+let RV_REVIEWER_PREVIEW_TIMER = null;
 let RV_GRADING = { autoGradeObjective: true, multiPartialScore: false };
 let RV_SHEET = null;
+let RV_STUDENTS = [];
 let CUR_STUDENT = '';
 let EXAM = { paperId: 0, sessionId: 0, paperName: '', sessionName: '', paperStatus: '', sessionStatus: '', students: 0, submitted: 0 };
 let EXAM_PROMISE = null;
 let COMPOSE_EXPORT_STATE = { ready: false, submitted: 0, reviewed: 0, reason: '尚未读取考试数据' };
+let MONITOR_ID = 0;
+let MONITOR_NAME = '';
+let MONITOR_TIMER = null;
+let MONITOR_LAST_ALERT = 0;
+let EXAM_NOTICE_TIMER = null;
 
 /* 题型：主观作答题已拆为 名词解释 / 简答题 / 论述题 / 解答题 / 计算题 */
 const QTYPE_NAMES = {
@@ -96,6 +103,36 @@ function logout() {
   checkAuthState();
 }
 
+/* ---------- 侧边菜单收起/展开 ---------- */
+const SIDEBAR_KEY = 'exam_sidebar_collapsed';
+function sidebarSavedState() {
+  try { return localStorage.getItem(SIDEBAR_KEY) === '1'; } catch (e) { return false; }
+}
+function applySidebarState(collapsed) {
+  const side = $('#sidebar');
+  if (!side) return;
+  side.classList.toggle('collapsed', collapsed);
+  const btn = $('#btn-side-toggle');
+  if (btn) {
+    btn.textContent = collapsed ? '›' : '‹';
+    btn.title = collapsed ? '展开菜单' : '收起菜单';
+    btn.setAttribute('aria-label', btn.title);
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+}
+function initSidebar() {
+  applySidebarState(sidebarSavedState());
+  const btn = $('#btn-side-toggle');
+  if (!btn) return;
+  btn.onclick = () => {
+    const side = $('#sidebar');
+    if (!side) return;
+    const collapsed = !side.classList.contains('collapsed');
+    applySidebarState(collapsed);
+    try { localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0'); } catch (e) {}
+  };
+}
+
 async function setupPassword() {
   const btn = $('#lg-setup-btn'); btn.disabled = true; $('#lg-msg').textContent = '';
   const pwd = $('#lg-new-pwd').value.trim();
@@ -129,11 +166,13 @@ async function doLogin() {
 /* ---------- 导航 ---------- */
 function go(page) {
   PAGE = page;
+  if (page !== 'sessions') { stopMonitorPolling(); stopExamNoticePolling(); }
   $$('.page').forEach(p => p.classList.add('hidden'));
   $('#page-' + page).classList.remove('hidden');
   $$('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.page === page));
   const names = { overview: '概览', questions: '题库', students: '考生', compose: '试卷', sessions: '考试', review: '阅卷', scores: '成绩' };
   $('#crumb').textContent = names[page];
+  $('#btn-archive-center').style.visibility = page === 'overview' ? 'visible' : 'hidden';
   if (page === 'overview') loadOverview();
   if (page === 'questions') { loadFolders(); loadQuestions(); }
   if (page === 'students') { loadClassPanel(); loadStudents(); }
@@ -188,7 +227,7 @@ async function loadOverview() {
   $('#exam-summary').innerHTML = examSummaryHtml();
 }
 function statusBadge(s) {
-  const map = { prep: ['未开始', 'warn'], scheduled: ['待开考', 'warn'], running: ['进行中', 'ok'], paused: ['已暂停', 'warn'], finished: ['已收卷', 'ok'], archived: ['已归档', 'ok'], cleared: ['已清场', 'ok'] };
+  const map = { prep: ['未开始', 'warn'], scheduled: ['待开考', 'warn'], running: ['进行中', 'ok'], paused: ['已暂停', 'warn'], finished: ['已收卷', 'ok'], archived: ['已完成', 'ok'], cleared: ['已清场', 'ok'] };
   const [t, c] = map[s] || [s, 'warn'];
   return `<span class="badge ${c}">${t}</span>`;
 }
@@ -493,7 +532,7 @@ function renderFolderTree() {
   const top = `<div class="tree-row ${String(Q_FOLDER) === '-2' ? 'active' : ''}" style="padding-left:10px" onclick="pickFolder(-2)">
       <span class="tree-caret">≡</span><span class="tree-name">全部题目</span><span class="tree-count">${FOLDER_TOTAL}</span></div>
     <div class="tree-row ${String(Q_FOLDER) === '-1' ? 'active' : ''}" style="padding-left:10px" onclick="pickFolder(-1)">
-      <span class="tree-caret">·</span><span class="tree-name">根目录（未归档）</span><span class="tree-count">${FOLDER_ROOT_COUNT}</span></div>`;
+      <span class="tree-caret">·</span><span class="tree-name">根目录（未分类）</span><span class="tree-count">${FOLDER_ROOT_COUNT}</span></div>`;
   $('#folder-tree').innerHTML = top + childrenOf(0).map(f => node(f, 0)).join('');
 }
 
@@ -613,7 +652,7 @@ async function loadQuestions(type = Q_TYPE) {
       <td><input type="checkbox" class="q-chk" data-id="${q.Id}"></td>
       <td>${q.Id}</td>
       <td><span class="tag">${esc(q.DisplayName || QTYPE_NAMES[q.QType] || q.QType)}</span></td>
-      <td>${esc(q.FolderName || '未归档')}</td>
+      <td>${esc(q.FolderName || '未分类')}</td>
       <td class="wrap q-stem-cell" title="${esc(stemPreview(q.Stem, 200))}">${esc(preview)}</td>
       <td>${q.UseCount || 0}</td>
       <td style="width:150px">${ops}</td></tr>`;
@@ -830,11 +869,11 @@ async function loadClassPanel() {
 function renderClassPanel() {
   const totalActive = CLASS_DATA.active.reduce((n, c) => n + (c.ActiveCount || 0), 0) + CLASS_DATA.unassignedActive;
   const item = (cls, kind) => {
-    const badge = kind === 'archived' ? '<span class="badge warn">已归档</span>'
+    const badge = kind === 'archived' ? '<span class="badge warn">已停用</span>'
       : kind === 'deleted' ? '<span class="badge danger">已删除</span>' : '';
     const acts = kind === 'active'
       ? `<button class="mini-link" onclick="event.stopPropagation();renameClass(${cls.Id})">改名</button>
-         <button class="mini-link" onclick="event.stopPropagation();archiveClass(${cls.Id})">归档</button>
+         <button class="mini-link" onclick="event.stopPropagation();archiveClass(${cls.Id})">停用</button>
          <button class="mini-link danger" onclick="event.stopPropagation();deleteClass(${cls.Id})">删除</button>`
       : kind === 'archived'
         ? `<button class="mini-link" onclick="event.stopPropagation();restoreClass(${cls.Id})">恢复</button>
@@ -933,8 +972,8 @@ async function saveRename(id) {
   } catch (e) { toast(e.message, 3000); }
 }
 async function archiveClass(id) {
-  if (!confirm('归档该班级？可在归档区恢复。')) return;
-  try { await api('/api/class/archive', { id }); toast('已归档'); await loadClassPanel(); loadStudents(); }
+  if (!confirm('停用该班级？可在停用区恢复。')) return;
+  try { await api('/api/class/archive', { id }); toast('已停用'); await loadClassPanel(); loadStudents(); }
   catch (e) { toast(e.message, 3000); }
 }
 async function restoreClass(id) {
@@ -976,7 +1015,7 @@ async function purgeStudent(ids) {
 function classOptions(selected) {
   const list = CLASS_DATA.active.concat(CLASS_DATA.archived);
   return `<option value="0"${!selected ? ' selected' : ''}>未分班</option>` +
-    list.map(c => `<option value="${c.Id}"${selected === c.Id ? ' selected' : ''}>${esc(c.Name)}${c.Status === 'archived' ? '（已归档）' : ''}</option>`).join('');
+    list.map(c => `<option value="${c.Id}"${selected === c.Id ? ' selected' : ''}>${esc(c.Name)}${c.Status === 'archived' ? '（已停用）' : ''}</option>`).join('');
 }
 
 async function editStudent(id) {
@@ -2316,7 +2355,6 @@ function examActions(s) {
   }
   if (['prep', 'scheduled', 'running', 'paused'].includes(s.Status)) h += `<button class="btn mini" onclick="openAddStudents(${s.Id})">添加学生</button> `;
   h += `<button class="btn mini" onclick="monitor(${s.Id},'${esc(s.Name)}')">监考</button> `;
-  if (s.Status === 'finished') h += `<button class="btn mini" onclick="archiveSession(${s.Id})">归档</button> `;
   if (['finished', 'archived', 'cleared'].includes(s.Status)) h += `<button class="btn mini" onclick="restartSession(${s.Id})">重新准备</button> `;
   return h;
 }
@@ -2338,13 +2376,18 @@ async function loadExamPanel() {
       <span class="hint">试卷</span><span>${esc(s.PaperName)}</span>
       <span class="hint">考试码</span><span style="font-family:Consolas,monospace">${esc(s.Code || '未生成')}</span>
       <span class="hint">时间</span><span>${sessionTimeHtml(s)}</span>
-      <span class="hint">人数</span><span>${s.Students} 人，已交卷 ${s.Submitted} 人</span>
+      <span class="hint">人数</span><span>${s.Students} 人，已交卷 ${s.Submitted} 人${Number(s.Absent) ? `，缺考 <b>${s.Absent}</b> 人` : ''}</span>
+      ${s.ExamArchiveAt ? `<span class="hint">考试完成</span><span>${esc(s.ExamArchiveAt)}　<span class="badge ok">已保存</span></span>` : ''}
+      ${s.ReviewArchiveAt ? `<span class="hint">评阅完成</span><span>${esc(s.ReviewArchiveAt)}　<span class="badge ok">已保存</span></span>` : ''}
     </div>
     <div class="btn-row" style="border-top:1px solid #f0f1f3;padding-top:12px">${examActions(s)}</div>`;
     $('#monitor-card').classList.add('hidden');
     if (window.__examRefresh) { clearTimeout(window.__examRefresh); window.__examRefresh = null; }
+    startExamNoticePolling(s.Id);
     if (s.Status === 'scheduled') {
       window.__examRefresh = setTimeout(() => { if (PAGE === 'sessions') loadExamPanel(); }, 8000);
+    } else if (s.Status === 'running' || s.Status === 'paused' || s.Status === 'finished') {
+      window.__examRefresh = setTimeout(() => { if (PAGE === 'sessions') loadExamPanel(); }, 6000);
     }
   } catch (e) { $('#exam-panel').innerHTML = '<div class="empty">读取考试失败：' + esc(e.message) + '</div>'; }
 }
@@ -2422,16 +2465,6 @@ async function finishSession(id) {
   if (!confirm('结束并强制收卷？以服务端最后收到的作答为准。')) return;
   try { await api('/api/session/finish', { sessionId: id }); toast('已收卷，将自动判分'); loadExamPanel(); } catch (e) { toast(e.message); }
 }
-async function archiveSession(id) {
-  id = Number(id || EXAM.sessionId || 0);
-  if (!id) { toast('尚未初始化考试'); return; }
-  try {
-    toast('正在归档...');
-    const d = await api('/api/session/archive', { sessionId: id });
-    toast(`归档 ${d.archived} 人，数据库快照${d.dbBackup ? '成功' : '失败'}，文件清单${d.manifest ? '已生成' : '未生成'}`);
-    loadExamPanel();
-  } catch (e) { toast('归档失败：' + e.message); }
-}
 async function restartSession(id) {
   id = Number(id || EXAM.sessionId || 0);
   if (!id) { toast('尚未初始化考试'); return; }
@@ -2443,18 +2476,128 @@ async function restartSession(id) {
   } catch (e) { toast('重新准备失败：' + e.message); }
 }
 async function monitor(id, name) {
+  if (MONITOR_ID !== id) MONITOR_LAST_ALERT = 0;
+  MONITOR_ID = id;
+  MONITOR_NAME = name || '';
   CUR_SESSION = id;
-  $('#mon-title').textContent = name + '（#' + id + '）';
+  $('#mon-title').textContent = (name || '') + '（#' + id + '）';
   $('#monitor-card').classList.remove('hidden');
   $('#verify-box').innerHTML = '';
-  const d = await api('/api/session/monitor?sessionId=' + id, undefined, 'GET');
+  await loadMonitor();
+  $('#monitor-card').scrollIntoView({ behavior: 'smooth' });
+  startMonitorPolling();
+}
+
+function startMonitorPolling() {
+  stopMonitorPolling();
+  MONITOR_TIMER = setInterval(() => { loadMonitor(true); }, 5000);
+}
+
+function stopMonitorPolling() {
+  if (MONITOR_TIMER) { clearInterval(MONITOR_TIMER); MONITOR_TIMER = null; }
+}
+
+function startExamNoticePolling(sessionId) {
+  stopExamNoticePolling();
+  if (!sessionId) return;
+  loadExamNotices(sessionId);
+  EXAM_NOTICE_TIMER = setInterval(() => { loadExamNotices(sessionId); }, 5000);
+}
+
+function stopExamNoticePolling() {
+  if (EXAM_NOTICE_TIMER) { clearInterval(EXAM_NOTICE_TIMER); EXAM_NOTICE_TIMER = null; }
+}
+
+async function loadExamNotices(sessionId) {
+  if (!sessionId) return;
+  try {
+    const d = await api('/api/session/notices?sessionId=' + sessionId, undefined, 'GET');
+    await processSessionNotices(d.list || []);
+  } catch (e) { }
+}
+
+async function processSessionNotices(notices) {
+  if (!notices || !notices.length) return;
+  for (const n of notices) {
+    const id = Number(n.Id || 0);
+    if (!id) continue;
+    toast(n.Message || n.Kind || '系统提示', 6000);
+    try { await api('/api/session/notice/ack', { id }); } catch (e) { }
+  }
+}
+
+async function loadMonitor(silent) {
+  if (!MONITOR_ID) return;
+  try {
+    const d = await api('/api/session/monitor?sessionId=' + MONITOR_ID, undefined, 'GET');
+    renderMonitor(d);
+    processMonitorAlerts(d.alerts || []);
+    processSessionNotices(d.notices || []);
+  } catch (e) {
+    if (!silent) toast(e.message);
+  }
+}
+
+function renderMonitor(d) {
   const rows = (d.list || []).map(s => `<tr>
     <td>${esc(s.Code)}</td><td>${esc(s.Name)}</td><td>${esc(s.Major || '')}</td><td>${esc(s.ClassName || '')}</td>
-    <td>${s.Submitted ? '<span class="badge ok">已交卷</span>' : (s.LastSeen ? '<span class="badge warn">作答中</span>' : '<span class="badge">未接入</span>')}</td>
+    <td>${Number(s.Absent) ? '<span class="badge bad">缺考</span>' : (s.Submitted ? '<span class="badge ok">已交卷</span>' : (s.LastSeen ? '<span class="badge warn">作答中</span>' : '<span class="badge">未接入</span>'))}${Number(s.Locked) ? ' <span class="badge bad">已锁定</span>' : ''}</td>
     <td>${s.Answered}</td><td>${s.Violations}</td><td>${fmtScore(s.TotalScore)}</td>
     <td class="hint">${esc(s.LastSeen || '—')}</td></tr>`).join('');
   $('#monitor-list').innerHTML = `<table><thead><tr><th>学号</th><th>姓名</th><th>专业</th><th>班级</th><th>状态</th><th>已答题数</th><th>违规记录</th><th>得分</th><th>最后心跳</th></tr></thead><tbody>${rows}</tbody></table>`;
-  $('#monitor-card').scrollIntoView({ behavior: 'smooth' });
+}
+
+async function processMonitorAlerts(alerts) {
+  if (!alerts || !alerts.length) return;
+  let newest = null;
+  for (const a of alerts) {
+    const id = Number(a.Id || 0);
+    if (id > MONITOR_LAST_ALERT) {
+      if (!newest || id > Number(newest.Id || 0)) newest = a;
+    }
+  }
+  if (newest) {
+    MONITOR_LAST_ALERT = Math.max(MONITOR_LAST_ALERT, Number(newest.Id || 0));
+    showMonitorAlert(newest);
+    playMonitorBeep();
+    toast('监考异常：' + (newest.Name || '') + ' ' + (newest.BType || ''));
+  }
+  // 只提示一次；确认后从服务端未提示队列移除，刷新页面也不会重复响铃。
+  for (const a of alerts) {
+    const id = Number(a.Id || 0);
+    if (id > 0) {
+      try { await api('/api/session/alert/ack', { id }); } catch (e) { }
+    }
+  }
+}
+
+function showMonitorAlert(a) {
+  const el = $('#monitor-alert');
+  if (!el) return;
+  el.classList.remove('hidden');
+  el.innerHTML = `<b>检测到异常：${esc(a.Name || '')}（${esc(a.Code || '')}）</b>
+    <span class="time">${esc(a.Ts || '')}</span><br>
+    异常类型：${esc(a.BType || '')}${a.Detail ? '　' + esc(a.Detail) : ''}<br>
+    客户端已锁定，需监考教师在考生端输入服务器登录密码解锁。`;
+}
+
+function playMonitorBeep() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.35, ctx.currentTime + 0.08);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.65);
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(); osc.stop(ctx.currentTime + 0.7);
+    if (ctx.state === 'suspended') ctx.resume();
+    setTimeout(() => { try { ctx.close(); } catch (e) { } }, 900);
+  } catch (e) { }
 }
 async function doVerify() {
   try {
@@ -2462,12 +2605,11 @@ async function doVerify() {
     const ex = (d.exceptions || []).map(e => `<tr><td>${esc(e.code)}</td><td>${esc(e.name)}</td><td>${e.dbAnswered}</td><td>${e.archiveAnswered}</td><td>${e.clientAnswered == null ? '未回传' : e.clientAnswered}</td><td class="wrap">${esc((e.issues || []).join('；'))}</td></tr>`).join('');
     $('#verify-box').innerHTML = `<div class="check ${d.pass === d.total ? 'ok' : 'bad'}"><span class="st">${d.pass === d.total ? '通过' : '异常'}</span>
       <span>三方校验 ${d.pass}/${d.total} 人一致${d.exceptions.length ? '，异常 ' + d.exceptions.length + ' 人' : ''}</span></div>
-      ${ex ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>学号</th><th>姓名</th><th>主库</th><th>归档</th><th>客户端</th><th>问题</th></tr></thead><tbody>${ex}</tbody></table></div>` : ''}`;
+      ${ex ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>学号</th><th>姓名</th><th>主库</th><th>数据保存</th><th>客户端</th><th>问题</th></tr></thead><tbody>${ex}</tbody></table></div>` : ''}`;
   } catch (e) { toast(e.message); }
 }
-async function doArchive() { await archiveSession(CUR_SESSION); await doVerify(); }
 async function doClear() {
-  if (!confirm('下发清除？客户端删除本场缓存，服务端保留归档。')) return;
+  if (!confirm('下发清除？客户端删除本场缓存，服务端保留考试数据。')) return;
   try {
     const d = await api('/api/session/clear', { sessionId: CUR_SESSION });
     toast('已下发，待客户端回执（' + d.tasks + ' 台）');
@@ -2484,6 +2626,8 @@ async function loadReview() {
     const sid = Number(EXAM.sessionId || 0);
     if (!sid) { toast('尚未初始化考试'); return; }
     CUR_SESSION = sid;
+    RV_SHEET = null;
+    CUR_STUDENT = '';
     const d = await api('/api/review/list?sessionId=' + sid, undefined, 'GET');
     CUR_SESSION_PAPER = Number(d.paperId || 0);
     RV_REVIEWER_TEXT = (d.reviewer && d.reviewer.text) || 'xxx';
@@ -2498,12 +2642,84 @@ async function loadReview() {
     $('#rv-sheet').innerHTML = '<div class="empty">选择左侧考生查看答卷</div>';
   } catch (e) { toast('读取阅卷数据失败：' + e.message, 3500); }
 }
-function renderReviewStudents(list) {
-  $('#rv-students').innerHTML = (list || []).map(s =>
+function renderReviewStudents(list, alreadySorted) {
+  RV_STUDENTS = (list || []).slice();
+  if (!alreadySorted) RV_STUDENTS = sortReviewStudents(RV_STUDENTS);
+  $('#rv-students').innerHTML = RV_STUDENTS.map(s =>
     `<div class="stu" data-code="${esc(s.Code)}" onclick="openSheet('${esc(s.Code)}',this)">
-       <span>${esc(s.Code)} ${esc(s.Name)}</span>
-       <span class="hint">${fmtScore(s.TotalScore)} · ${s.Reviewed ? '<span class="badge ok">已评阅</span>' : (s.Submitted ? '<span class="badge warn">待评阅</span>' : '<span class="badge">未交卷</span>')}</span></div>`).join('') || '<div class="empty">无考生</div>';
+       <div class="stu-name">${esc(s.Code)} ${esc(s.Name)}</div>
+       <div class="stu-meta"><span class="hint">${fmtScore(s.TotalScore)}</span>${Number(s.Absent) ? '<span class="badge bad">缺考</span>' : (s.Reviewed ? '<span class="badge ok">已评阅</span>' : (s.Submitted ? '<span class="badge warn">待评阅</span>' : '<span class="badge">未交卷</span>'))}</div></div>`).join('') || '<div class="empty">无考生</div>';
   $$('.stu').forEach(x => { if (x.dataset.code === CUR_STUDENT) x.classList.add('active'); });
+  renderReviewSummary();
+}
+function sortReviewStudents(list) {
+  return (list || []).slice().sort((a, b) => {
+    const ar = a.Reviewed ? 1 : 0, br = b.Reviewed ? 1 : 0;
+    if (ar !== br) return ar - br;
+    if (ar === 1) {
+      const at = String(a.ReviewAt || ''), bt = String(b.ReviewAt || '');
+      if (at !== bt) return at < bt ? -1 : 1;
+    }
+    return String(a.Code || '').localeCompare(String(b.Code || ''));
+  });
+}
+function renderReviewSummary() {
+  const box = $('#rv-summary');
+  if (!box) return;
+  const submitted = RV_STUDENTS.filter(s => s.Submitted).length;
+  const reviewed = RV_STUDENTS.filter(s => s.Submitted && s.Reviewed).length;
+  const pending = Math.max(0, submitted - reviewed);
+  const pendingHtml = submitted === 0
+    ? '<span>暂无已交卷答卷</span>'
+    : (pending > 0
+      ? `<span class="rv-pending">还有 <b>${pending}</b> 份试卷未评阅</span>`
+      : '<span class="rv-done">全部已交卷试卷均已评阅</span>');
+  box.innerHTML = `<span>已交卷 <b>${submitted}</b> 份</span><span>已评阅 <b>${reviewed}</b> 份</span>${pendingHtml}`;
+}
+function updateLiveTotal() {
+  const d = RV_SHEET;
+  if (!d) return;
+  const total = (d.items || []).reduce((sum, it) => {
+    if (!it.answered) return sum;
+    const input = $('#sc-' + it.questionId);
+    if (!input || input.disabled) return sum;
+    const raw = (input.value || '').trim();
+    if (!raw) return sum;
+    let v = Number(raw);
+    if (!Number.isFinite(v)) return sum;
+    v = roundScore1(v);
+    if (v < 0) v = 0;
+    const max = Number(input.max);
+    if (Number.isFinite(max) && v > max) v = roundScore1(max);
+    return sum + v;
+  }, 0);
+  d._liveTotal = total;
+  renderLiveTotal(total, d.fullScore || 0);
+}
+function renderLiveTotal(total, full) {
+  const el = $('#rv-live-total');
+  if (!el) return;
+  el.innerHTML = `当前总分：<b class="rv-score-value">${fmtScore(total)}</b>/${fmtScore(full)}`;
+  const low = Number(full) > 0 && Number(total) < Number(full) * 0.6;
+  const scoreEl = el.querySelector('.rv-score-value');
+  if (scoreEl) scoreEl.classList.toggle('rv-total-low', low);
+}
+function updateReviewStudentRow(code, total, reviewed) {
+  const row = RV_STUDENTS.find(s => s.Code === code);
+  if (!row) return;
+  const wasReviewed = !!row.Reviewed;
+  row.TotalScore = total;
+  row.Reviewed = reviewed ? 1 : 0;
+  if (wasReviewed !== !!row.Reviewed) {
+    renderReviewStudents(RV_STUDENTS);
+    return;
+  }
+  const el = $$('.stu').find(x => x.dataset.code === code);
+  if (!el) return;
+  const status = Number(row.Absent) ? '<span class="badge bad">缺考</span>' : (row.Reviewed ? '<span class="badge ok">已评阅</span>' : (row.Submitted ? '<span class="badge warn">待评阅</span>' : '<span class="badge">未交卷</span>'));
+  el.innerHTML = `<div class="stu-name">${esc(row.Code)} ${esc(row.Name)}</div><div class="stu-meta"><span class="hint">${fmtScore(row.TotalScore)}</span>${status}</div>`;
+  if (CUR_STUDENT === code) el.classList.add('active');
+  renderReviewSummary();
 }
 function renderGradingPanel() {
   const box = $('#rv-grading');
@@ -2554,20 +2770,18 @@ function renderReviewerPanel() {
       <span class="hint">本次考试统一使用，可随时修改</span>
     </div>
     <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-      <label style="display:flex;align-items:center;gap:6px">文字
-        <input id="rv-reviewer-text" style="width:180px;padding:6px 8px;border:1px solid #d0d5dd;border-radius:6px" value="${esc(RV_REVIEWER_TEXT)}" oninput="onReviewerTextInput(this)">
+      <label style="display:flex;align-items:center;gap:6px">评阅人姓名
+        <input id="rv-reviewer-text" style="width:180px;padding:6px 8px;border:1px solid #d0d5dd;border-radius:6px" value="${esc(RV_REVIEWER_TEXT)}">
       </label>
       <label style="display:flex;align-items:center;gap:6px">或上传无背景图片
         <input id="rv-reviewer-file" type="file" accept="image/png,image/webp,image/gif" onchange="uploadReviewerFile(this)">
       </label>
       <button class="btn mini primary" onclick="saveSessionReviewer()">保存评卷人</button>
       <button class="btn mini" onclick="clearReviewerImage()">清除图片</button>
-    </div>
-    <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
-      <span class="hint">预览：</span><span id="rv-reviewer-preview"></span>
+      <span class="rv-preview-wrap hidden" id="rv-reviewer-preview-wrap"><span class="hint">预览：</span><span id="rv-reviewer-preview"></span></span>
     </div>
   </div>`;
-  renderReviewerPreview();
+  hideReviewerPreview();
 }
 
 function renderReviewerPreview() {
@@ -2580,16 +2794,33 @@ function renderReviewerPreview() {
   }
 }
 
-function onReviewerTextInput(el) {
-  RV_REVIEWER_TEXT = el.value;
-  if (!RV_REVIEWER_MEDIA) renderReviewerPreview();
+function hideReviewerPreview() {
+  if (RV_REVIEWER_PREVIEW_TIMER) { clearTimeout(RV_REVIEWER_PREVIEW_TIMER); RV_REVIEWER_PREVIEW_TIMER = null; }
+  const wrap = $('#rv-reviewer-preview-wrap');
+  const p = $('#rv-reviewer-preview');
+  if (p) p.innerHTML = '';
+  if (wrap) wrap.classList.add('hidden');
+}
+
+function showReviewerPreviewBriefly() {
+  const wrap = $('#rv-reviewer-preview-wrap');
+  const p = $('#rv-reviewer-preview');
+  if (!wrap || !p) return;
+  renderReviewerPreview();
+  wrap.classList.remove('hidden');
+  if (RV_REVIEWER_PREVIEW_TIMER) clearTimeout(RV_REVIEWER_PREVIEW_TIMER);
+  RV_REVIEWER_PREVIEW_TIMER = setTimeout(() => {
+    p.innerHTML = '';
+    wrap.classList.add('hidden');
+    RV_REVIEWER_PREVIEW_TIMER = null;
+  }, 5000);
 }
 
 function clearReviewerImage() {
   RV_REVIEWER_MEDIA = 0;
   const f = $('#rv-reviewer-file');
   if (f) f.value = '';
-  renderReviewerPreview();
+  hideReviewerPreview();
 }
 
 function readFileBase64(file) {
@@ -2610,8 +2841,7 @@ async function uploadReviewerFile(input) {
     const base64 = await readFileBase64(f);
     const d = await api('/api/media/upload', { name: f.name, base64 });
     RV_REVIEWER_MEDIA = Number(d.id || 0);
-    renderReviewerPreview();
-    toast('图片已上传，保存后生效');
+    toast('图片已上传，保存后预览');
   } catch (e) {
     input.value = '';
     toast('图片上传失败：' + e.message, 3500);
@@ -2625,7 +2855,7 @@ async function saveSessionReviewer() {
     const d = await api('/api/session/reviewer', { sessionId: CUR_SESSION, text, mediaId: RV_REVIEWER_MEDIA });
     RV_REVIEWER_TEXT = d.text || 'xxx';
     RV_REVIEWER_MEDIA = Number(d.mediaId || 0);
-    renderReviewerPreview();
+    showReviewerPreviewBriefly();
     toast('评卷人已保存，本次考试导出统一使用');
   } catch (e) { toast('保存失败：' + e.message, 3500); }
 }
@@ -2639,7 +2869,7 @@ function scoreSliderHtml(it) {
   return `<div class="q-score-slider">
     <span class="tip">拖动评分</span>
     <div class="labels"><span>0</span>
-      <input type="range" min="0" max="${full}" step="0.1" value="${value}" id="rg-${it.questionId}" ${it.answered ? '' : 'disabled'} oninput="syncScoreFromRange(${it.questionId})" onchange="autoSaveScore(${it.questionId})">
+      <input type="range" min="0" max="${full}" step="0.1" value="${value}" id="rg-${it.questionId}" ${it.answered ? '' : 'disabled'} oninput="syncScoreFromRange(${it.questionId}); updateLiveTotal()" onchange="autoSaveScore(${it.questionId})">
       <span>${full}</span>
     </div>
     <span class="val" id="rgv-${it.questionId}">${display}</span>
@@ -2679,7 +2909,7 @@ async function openSheet(code, el) {
       <div class="std-line"><b>标准答案：</b>${fmtStd(it)}</div>
       <div class="q-score">
         <label class="hint">得分</label>
-        <input type="number" step="0.1" min="0" max="${fmtScore(it.fullScore)}" value="${it.score != null ? fmtScore(it.score) : (it.answered ? '' : '0')}" placeholder="${it.answered ? '未评分' : '未作答，0 分'}" id="sc-${it.questionId}" ${it.answered ? '' : 'disabled'} onchange="autoSaveScore(${it.questionId})" onkeydown="scoreInputKeydown(event, ${it.questionId})" title="输入后自动保存，按回车跳到下一道未评分题" style="width:90px">
+        <input type="number" step="0.1" min="0" max="${fmtScore(it.fullScore)}" value="${it.score != null ? fmtScore(it.score) : (it.answered ? '' : '0')}" placeholder="${it.answered ? '未评分' : '未作答，0 分'}" id="sc-${it.questionId}" ${it.answered ? '' : 'disabled'} oninput="updateLiveTotal()" onchange="autoSaveScore(${it.questionId})" onkeydown="scoreInputKeydown(event, ${it.questionId})" title="输入后自动保存，按回车跳到下一道未评分题" style="width:90px">
         <span class="hint" id="op-${it.questionId}">${esc(reviewScoreStatus(it))}</span>
       </div>
       ${scoreSliderHtml(it)}
@@ -2688,12 +2918,14 @@ async function openSheet(code, el) {
   $('#rv-sheet').innerHTML = `<div class="card-head"><h2>${esc(d.student.Name)}（${esc(d.student.Code)}）</h2>
       <div class="btn-row">
         <span class="badge" id="rv-badge"></span>
-        <span class="hint">总分 <b id="rv-total"></b></span>
-      </div></div>${cards || '<div class="empty">无题目</div>'}
-      <div class="review-submit-bar">
-        <span class="hint" id="rv-submit-hint"></span>
-        <button class="btn primary" id="btn-submit-review" onclick="submitReview()"></button>
-      </div>`;
+      </div></div>${cards || '<div class="empty">无题目</div>'}`;
+  const submitBar = $('#rv-submit-bar');
+  if (submitBar) {
+    submitBar.classList.remove('hidden');
+    submitBar.innerHTML = `<div class="rv-live-total" id="rv-live-total"></div>
+      <span class="hint" id="rv-submit-hint"></span>
+      <button class="btn primary" id="btn-submit-review" onclick="submitReview()"></button>`;
+  }
   renderReviewState();
 }
 
@@ -2709,14 +2941,18 @@ function renderReviewState() {
   if (!d) return;
   const items = d.items || [];
   const total = items.reduce((sum, it) => sum + (it.score != null ? Number(it.score) : 0), 0);
+  const full = items.reduce((sum, it) => sum + Number(it.fullScore || 0), 0);
   d.total = total;
+  d.fullScore = full;
+  d._liveTotal = total;
   const badge = $('#rv-badge');
   if (badge) {
     badge.textContent = d.reviewed ? '已评阅' : (d.submitted ? '待评阅' : '未交卷');
     badge.className = 'badge ' + (d.reviewed ? 'ok' : (d.submitted ? 'warn' : ''));
   }
-  const totalEl = $('#rv-total');
-  if (totalEl) totalEl.textContent = fmtScore(total);
+  renderLiveTotal(total, full);
+  if (CUR_STUDENT) updateReviewStudentRow(CUR_STUDENT, total, d.reviewed);
+  renderReviewSummary();
   const btn = $('#btn-submit-review');
   if (btn) {
     btn.textContent = d.reviewed ? '已提交成绩' : (d.submitted ? '提交成绩' : '未交卷');
@@ -2898,12 +3134,23 @@ async function submitReview() {
       });
     }
     const d = await api('/api/review/submit', { sessionId: CUR_SESSION, code: CUR_STUDENT });
+    const rl = await api('/api/review/list?sessionId=' + CUR_SESSION, undefined, 'GET');
+    let list = sortReviewStudents(rl.list || []);
+    if (d.reviewed) {
+      const idx = list.findIndex(x => x.Code === CUR_STUDENT);
+      if (idx >= 0) {
+        const row = list.splice(idx, 1)[0];
+        row.Reviewed = 1;
+        list.push(row);
+      }
+    }
+    renderReviewStudents(list, true);
     await openSheet(CUR_STUDENT, $$('.stu').find(x => x.dataset.code === CUR_STUDENT));
     if (!d.reviewed) {
       toast('仍有题目未给分，不能提交成绩', 5000);
       return;
     }
-    toast('已提交成绩');
+    toast(d.reviewArchived ? (d.reviewArchiveMsg || '阅卷全部完成，数据保存成功') : '已提交成绩', d.reviewArchived ? 6000 : 3000);
   } catch (e) {
     toast('提交成绩失败：' + e.message, 5000);
     await openSheet(CUR_STUDENT, $$('.stu').find(x => x.dataset.code === CUR_STUDENT));
@@ -2911,6 +3158,7 @@ async function submitReview() {
 }
 
 /* ---------- 成绩 ---------- */
+let SCORES_DATA = [];
 async function loadScores() {
   try {
     await ensureExam();
@@ -2919,11 +3167,40 @@ async function loadScores() {
     CUR_SESSION = sid;
     const d = await api('/api/review/list?sessionId=' + sid, undefined, 'GET');
     CUR_SESSION_PAPER = Number(d.paperId || 0);
-    const rows = (d.list || []).map(s => `<tr><td>${esc(s.Code)}</td><td>${esc(s.Name)}</td><td>${esc(s.Major || '')}</td><td>${esc(s.ClassName || '')}</td>
-      <td>${s.Submitted ? '已交卷' : '未交卷'}</td><td class="strong">${fmtScore(s.TotalScore)}</td>
-      <td>${s.Adjusted}</td><td class="hint">${esc(s.SubmitAt || '—')}</td></tr>`).join('');
-    $('#score-list').innerHTML = rows ? `<table><thead><tr><th>学号</th><th>姓名</th><th>专业</th><th>班级</th><th>状态</th><th>总分</th><th>改判次数</th><th>交卷时间</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">暂无数据</div>';
+    SCORES_DATA = d.list || [];
+    renderScoresTable();
   } catch (e) { toast('读取成绩失败：' + e.message, 3500); }
+}
+function renderScoresTable() {
+  const box = $('#score-list');
+  if (!box) return;
+  const q = String($('#score-search')?.value || '').trim().toLowerCase();
+  const rowsData = SCORES_DATA.filter(s => !q
+    || String(s.Code || '').toLowerCase().includes(q)
+    || String(s.Name || '').toLowerCase().includes(q));
+  if (!rowsData.length) {
+    box.innerHTML = `<div class="empty">${SCORES_DATA.length ? '未找到匹配的考生' : '暂无数据'}</div>`;
+    return;
+  }
+  const rows = rowsData.map(s => {
+    const violations = Number(s.Violations || 0);
+    const anomaly = violations > 0
+      ? `<button type="button" class="badge bad badge-btn" data-behavior-code="${esc(s.Code)}" title="查看异常详情">异常</button>`
+      : '<span class="badge ok">正常</span>';
+    return `<tr><td>${esc(s.Code)}</td><td>${esc(s.Name)}</td><td>${esc(s.Major || '')}</td><td>${esc(s.ClassName || '')}</td>
+      <td>${s.Submitted ? '已交卷' : '未交卷'}</td><td class="strong">${fmtScore(s.TotalScore)}</td>
+      <td>${anomaly}</td><td class="hint">${esc(s.SubmitAt || '—')}</td></tr>`;
+  }).join('');
+  box.innerHTML = `<table><thead><tr><th>学号</th><th>姓名</th><th>专业</th><th>班级</th><th>状态</th><th>总分</th><th>异常情况</th><th>交卷时间</th></tr></thead><tbody>${rows}</tbody></table>`;
+  box.querySelectorAll('[data-behavior-code]').forEach(btn => {
+    btn.onclick = () => openBehaviorPage(btn.dataset.behaviorCode);
+  });
+}
+function openBehaviorPage(code) {
+  if (!EXAM.sessionId) { toast('尚未初始化考试'); return; }
+  const url = `/api/behavior/page?sessionId=${encodeURIComponent(EXAM.sessionId)}&code=${encodeURIComponent(code)}&token=${encodeURIComponent(TOKEN)}`;
+  const win = window.open(url, '_blank');
+  if (!win) toast('浏览器阻止了弹出窗口，请允许本站弹出窗口后重试', 5000);
 }
 function exportScores() {
   if (!EXAM.sessionId) { toast('尚未初始化考试'); return; }
@@ -2977,10 +3254,19 @@ async function doResetScope(scope) {
 }
 
 /* ---------- 初始化 ---------- */
+function openArchiveCenter() {
+  if (!TOKEN || PAGE !== 'overview') return;
+  const url = '/archives.html?token=' + encodeURIComponent(TOKEN);
+  const win = window.open(url, '_blank');
+  if (!win) location.href = url;
+}
+
 function init() {
+  initSidebar();
   renderResetPanel();
   go('overview');
   $$('.nav-item').forEach(n => n.onclick = () => go(n.dataset.page));
+  $('#btn-archive-center').onclick = openArchiveCenter;
   $('#lg-btn').onclick = doLogin;
   $('#lg-pwd').onkeydown = e => { if (e.key === 'Enter') doLogin(); };
   $('#btn-new-q').onclick = newQuestionForm;
@@ -3037,10 +3323,14 @@ function init() {
   $('#btn-gen-code').onclick = () => genCode(EXAM.sessionId);
   $('#btn-refresh-mon').onclick = () => monitor(EXAM.sessionId, $('#mon-title').textContent.replace('（#' + CUR_SESSION + '）', ''));
   $('#btn-verify').onclick = doVerify;
-  $('#btn-archive').onclick = doArchive;
   $('#btn-clear').onclick = doClear;
-  $('#btn-load-review').onclick = loadReview;
-  $('#btn-load-scores').onclick = loadScores;
+  $('#btn-score-search').onclick = renderScoresTable;
+  const scoreSearch = $('#score-search');
+  if (scoreSearch) {
+    scoreSearch.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); renderScoresTable(); }
+    });
+  }
   $('#btn-export').onclick = exportScores;
   $('#modal-close').onclick = closeModal;
 }

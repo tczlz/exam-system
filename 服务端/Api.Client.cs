@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 using ExamSystem.Common;
@@ -21,6 +22,9 @@ namespace ExamSystem.Server
                 case "/api/client/answer": ClientAnswer(ctx); return;
                 case "/api/client/heartbeat": ClientHeartbeat(ctx); return;
                 case "/api/client/violation": ClientViolation(ctx); return;
+                case "/api/client/unlock": ClientUnlock(ctx); return;
+                case "/api/client/login-shot": ClientLoginShot(ctx); return;
+                case "/api/client/login-anomaly": ClientLoginAnomalyShots(ctx); return;
                 case "/api/client/image": ClientImage(ctx); return;
                 case "/api/client/media": ClientMediaUpload(ctx); return;
                 case "/api/client/submit": ClientSubmit(ctx); return;
@@ -63,9 +67,26 @@ namespace ExamSystem.Server
             if (stu.Count == 0) { Fail(ctx, "考生账号不存在"); return; }
             if (Db.Val<string>(stu[0], "Pwd") != pwd) { Fail(ctx, "密码不正确"); return; }
             int studentId = Db.Val<int>(stu[0], "Id");
+            int loginBehaviorId = 0;
 
-            var joined = Db.Query("SELECT COUNT(1) n FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", info.Session, studentId);
-            if (Convert.ToInt32(joined[0]["n"]) == 0) { Fail(ctx, "你不在本场考试的名单内，无法进入"); return; }
+            var joined = Db.Query("SELECT COALESCE(Absent,0) Absent,COALESCE(Submitted,0) Submitted FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", info.Session, studentId);
+            if (joined.Count == 0) { Fail(ctx, "你不在本场考试的名单内，无法进入"); return; }
+            if (Db.Val<int>(joined[0], "Absent") != 0) { Fail(ctx, "你已缺考，本场考试不能再登录"); return; }
+
+            if (st == "running" && !string.IsNullOrWhiteSpace(machine))
+            {
+                var prev = Db.Query(@"SELECT st.Code,st.Name FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId
+                    WHERE ss.SessionId=@p0 AND ss.MachineName=@p1 AND ss.StudentId<>@p2
+                      AND COALESCE(ss.Submitted,0)=0 AND ss.LastSeen IS NOT NULL
+                      AND ss.LastSeen > datetime('now','localtime','-15 minutes')", info.Session, machine, studentId);
+                if (prev.Count > 0)
+                {
+                    var pc = Db.Val<string>(prev[0], "Code");
+                    var pn = Db.Val<string>(prev[0], "Name");
+                    loginBehaviorId = RecordServerAnomaly(info.Session, studentId, "中途登录别人账号",
+                        "同一台机器上已有考生 " + pc + " " + pn + " 在线，当前登录 " + studentCode);
+                }
+            }
 
             var token = Auth.Issue(new TokenInfo
             {
@@ -89,7 +110,9 @@ namespace ExamSystem.Server
                 { "studentName", Db.Val<string>(stu[0], "Name") },
                 { "studentCode", studentCode },
                 { "className", Db.Val<string>(stu[0], "ClassName") },
-                { "status", st }
+                { "status", st },
+                { "loginAnomaly", loginBehaviorId > 0 },
+                { "loginBehaviorId", loginBehaviorId }
             });
         }
 
@@ -127,8 +150,10 @@ namespace ExamSystem.Server
                 remaining = Db.Val<int>(sess[0], "PausedRemainingSec");
             }
 
-            var ss = Db.Query("SELECT Submitted,TotalScore,SnapAnswered FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", t.SessionId, t.StudentId);
+            var ss = Db.Query("SELECT Submitted,TotalScore,SnapAnswered,COALESCE(Absent,0) Absent FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", t.SessionId, t.StudentId);
             var clear = Db.Query("SELECT Status,Reason FROM ClearTasks WHERE SessionId=@p0 AND StudentId=@p1", t.SessionId, t.StudentId);
+            var lockRows = Db.Query("SELECT Locked,Reason,LockedAt FROM StudentLocks WHERE SessionId=@p0 AND StudentId=@p1", t.SessionId, t.StudentId);
+            bool locked = lockRows.Count > 0 && Db.Val<int>(lockRows[0], "Locked") == 1;
 
             var dict = new Dictionary<string, object>
             {
@@ -138,9 +163,13 @@ namespace ExamSystem.Server
                 { "mode", Db.Val<string>(sess[0], "Mode") },
                 { "startAt", Db.Val<string>(sess[0], "StartAt") },
                 { "submitted", ss.Count > 0 ? ss[0]["Submitted"] : false },
+                { "absent", ss.Count > 0 && Db.Val<int>(ss[0], "Absent") != 0 },
                 { "total", ss.Count > 0 ? ss[0]["TotalScore"] : null },
                 { "needsClear", clear.Count > 0 && Db.Val<string>(clear[0], "Status") == "pending" },
                 { "clearDone", clear.Count > 0 && Db.Val<string>(clear[0], "Status") == "done" },
+                { "locked", locked },
+                { "lockReason", locked ? Db.Val<string>(lockRows[0], "Reason") : "" },
+                { "lockAt", locked ? Db.Val<string>(lockRows[0], "LockedAt") : "" },
                 { "studentName", t.Name },
                 { "studentCode", t.StudentCode }
             };
@@ -324,22 +353,271 @@ namespace ExamSystem.Server
             var b = Body(ctx);
             var type = Conv.Get<string>(b, "type", "违规");
             var detail = Conv.Get<string>(b, "detail", "");
-            string path = null;
-            var shot = Conv.Get<string>(b, "screenshot", "");
-            if (!string.IsNullOrEmpty(shot))
+            var shots = Conv.List(b, "screenshots");
+            var savedShots = new List<Dictionary<string, object>>();
+            int seq = 1;
+
+            var shotDir = Path.Combine("违规截屏", FileStore.SessionTag(t.SessionId), t.StudentCode);
+            foreach (var item in shots)
             {
+                string base64 = null, clientPath = null;
+                var itemObj = item as Dictionary<string, object>;
+                if (itemObj != null)
+                {
+                    base64 = Conv.Get<string>(itemObj, "base64", "");
+                    clientPath = Conv.Get<string>(itemObj, "clientPath", "");
+                }
+                else
+                {
+                    base64 = Convert.ToString(item);
+                }
+                if (string.IsNullOrWhiteSpace(base64)) continue;
                 try
                 {
-                    var bytes = Convert.FromBase64String(shot);
-                    var name = DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".png";
-                    path = FileStore.SaveFile(Path.Combine("违规截屏", FileStore.SessionTag(t.SessionId), t.StudentCode), name, bytes, out string sha);
-                    Db.Log("截屏留存 " + path);
+                    var bytes = Convert.FromBase64String(base64);
+                    var name = DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + seq + ".png";
+                    var path = FileStore.SaveFile(shotDir, name, bytes, out string sha);
+                    savedShots.Add(new Dictionary<string, object>
+                    {
+                        { "seq", seq },
+                        { "path", path },
+                        { "clientPath", clientPath }
+                    });
+                    seq++;
                 }
                 catch (Exception ex) { Db.Log("截屏保存失败: " + ex.Message); }
             }
+
+            // 兼容旧客户端：单张 screenshot。
+            var legacyShot = Conv.Get<string>(b, "screenshot", "");
+            if (savedShots.Count == 0 && !string.IsNullOrWhiteSpace(legacyShot))
+            {
+                try
+                {
+                    var bytes = Convert.FromBase64String(legacyShot);
+                    var name = DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_1.png";
+                    var path = FileStore.SaveFile(shotDir, name, bytes, out string sha);
+                    savedShots.Add(new Dictionary<string, object> { { "seq", 1 }, { "path", path }, { "clientPath", "" } });
+                }
+                catch (Exception ex) { Db.Log("截屏保存失败: " + ex.Message); }
+            }
+
+            string firstPath = savedShots.Count > 0 ? Convert.ToString(savedShots[0]["path"]) : null;
             Db.ExecBoth("INSERT INTO Behaviors(SessionId,StudentId,BType,Detail,FilePath) VALUES(@p0,@p1,@p2,@p3,@p4)",
-                t.SessionId, t.StudentId, type, detail, path);
-            Ok(ctx, null);
+                t.SessionId, t.StudentId, type, detail, firstPath);
+
+            int behaviorId = 0;
+            var idRows = Db.Query("SELECT MAX(Id) Id FROM Behaviors WHERE SessionId=@p0 AND StudentId=@p1", t.SessionId, t.StudentId);
+            if (idRows.Count > 0) behaviorId = Db.Val<int>(idRows[0], "Id");
+            foreach (var shot in savedShots)
+            {
+                Db.ExecBoth("INSERT OR REPLACE INTO BehaviorShots(BehaviorId,Seq,FilePath,ClientPath) VALUES(@p0,@p1,@p2,@p3)",
+                    behaviorId, shot["seq"], shot["path"], shot["clientPath"]);
+            }
+
+            bool anomaly = IsAnomalyType(type);
+            if (anomaly)
+            {
+                Db.ExecBoth("INSERT INTO BehaviorAlerts(SessionId,StudentId,BehaviorId,BType,Detail) VALUES(@p0,@p1,@p2,@p3,@p4)",
+                    t.SessionId, t.StudentId, behaviorId, type, detail);
+                Db.ExecBoth("INSERT OR REPLACE INTO StudentLocks(SessionId,StudentId,Locked,Reason,BehaviorId,LockedAt,UnlockedAt) VALUES(@p0,@p1,1,@p2,@p3,datetime('now','localtime'),NULL)",
+                    t.SessionId, t.StudentId, type + (string.IsNullOrWhiteSpace(detail) ? "" : "：" + detail), behaviorId);
+            }
+
+            Ok(ctx, new Dictionary<string, object>
+            {
+                { "saved", true },
+                { "behaviorId", behaviorId },
+                { "shotCount", savedShots.Count },
+                { "locked", anomaly }
+            });
+        }
+
+        private static bool IsAnomalyType(string type)
+        {
+            if (string.IsNullOrWhiteSpace(type)) return false;
+            var t = type.Trim();
+            return t == "中途退出" || t == "中途登录别人账号" || t == "打开浏览器"
+                || t == "使用USB存储器" || t == "打开Word文档" || t == "打开PDF文档" || t == "打开文本文档";
+        }
+
+        private static string StudentMachine(int sessionId, int studentId)
+        {
+            var rows = Db.Query("SELECT MachineName FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+            return rows.Count > 0 ? Db.Val<string>(rows[0], "MachineName") : "";
+        }
+
+        /// <summary>第一次成功登录：保存登录界面（含服务器 IP）。同一场次同一台机器只留第一张。</summary>
+        private static void ClientLoginShot(HttpListenerContext ctx)
+        {
+            var t = StudentToken(ctx);
+            if (t == null) return;
+            var machine = StudentMachine(t.SessionId, t.StudentId);
+            if (string.IsNullOrWhiteSpace(machine)) machine = t.StudentCode;
+            var existing = Db.Query("SELECT Id,FilePath FROM LoginShots WHERE SessionId=@p0 AND MachineName=@p1 AND Kind='initial' ORDER BY Id LIMIT 1", t.SessionId, machine);
+            if (existing.Count > 0)
+            {
+                Ok(ctx, new Dictionary<string, object> { { "uploaded", false }, { "path", Db.Val<string>(existing[0], "FilePath") } });
+                return;
+            }
+
+            var b = Body(ctx);
+            var base64 = Conv.Get<string>(b, "screenshot", "");
+            if (string.IsNullOrWhiteSpace(base64)) { Fail(ctx, "缺少登录界面截图"); return; }
+            try
+            {
+                var bytes = Convert.FromBase64String(base64);
+                var path = FileStore.SaveFile(Path.Combine("登录截图", FileStore.SessionTag(t.SessionId), "初始"),
+                    DateTime.Now.ToString("yyyyMMdd_HHmmssfff") + "_1.png", bytes, out string sha);
+                var clientPath = Conv.Get<string>(b, "clientPath", "");
+                Db.ExecBoth("INSERT INTO LoginShots(SessionId,StudentId,MachineName,Kind,FilePath,ClientPath,Keep) VALUES(@p0,@p1,@p2,'initial',@p3,@p4,0)",
+                    t.SessionId, t.StudentId, machine, path, clientPath);
+                Ok(ctx, new Dictionary<string, object> { { "uploaded", true }, { "path", path } });
+            }
+            catch (Exception ex) { Fail(ctx, "保存登录截图失败：" + ex.Message); }
+        }
+
+        /// <summary>中途登录别人账号：补传登录界面 2 张，与初始截图组成 3 张证据。</summary>
+        private static void ClientLoginAnomalyShots(HttpListenerContext ctx)
+        {
+            var t = StudentToken(ctx);
+            if (t == null) return;
+            var b = Body(ctx);
+            int behaviorId = Conv.Get<int>(b, "behaviorId", 0);
+            if (behaviorId <= 0) { Fail(ctx, "缺少异常记录"); return; }
+            var behavior = Db.Query("SELECT Id,BType,FilePath FROM Behaviors WHERE Id=@p0 AND SessionId=@p1 AND StudentId=@p2",
+                behaviorId, t.SessionId, t.StudentId);
+            if (behavior.Count == 0 || Db.Val<string>(behavior[0], "BType") != "中途登录别人账号")
+            {
+                Fail(ctx, "异常记录不匹配");
+                return;
+            }
+
+            var machine = StudentMachine(t.SessionId, t.StudentId);
+            if (string.IsNullOrWhiteSpace(machine)) machine = t.StudentCode;
+            var initial = Db.Query("SELECT Id,FilePath FROM LoginShots WHERE SessionId=@p0 AND MachineName=@p1 AND Kind='initial' ORDER BY Id LIMIT 1", t.SessionId, machine);
+            var initialPath = initial.Count > 0 ? Db.Val<string>(initial[0], "FilePath") : null;
+            if (initial.Count > 0)
+                Db.ExecBoth("UPDATE LoginShots SET Keep=1 WHERE Id=@p0", Db.Val<int>(initial[0], "Id"));
+
+            var existingShots = Db.Query("SELECT Seq FROM BehaviorShots WHERE BehaviorId=@p0 ORDER BY Seq", behaviorId);
+            int expected = initialPath != null ? 3 : 2;
+            if (existingShots.Count >= expected)
+            {
+                Ok(ctx, new Dictionary<string, object> { { "attached", false }, { "count", existingShots.Count } });
+                return;
+            }
+
+            var screenshots = Conv.List(b, "screenshots");
+            var saved = new List<string>();
+            var dir = Path.Combine("登录截图", FileStore.SessionTag(t.SessionId), "异常");
+            int seq = 1;
+            if (!string.IsNullOrWhiteSpace(initialPath))
+            {
+                Db.ExecBoth("INSERT OR REPLACE INTO BehaviorShots(BehaviorId,Seq,FilePath,ClientPath) VALUES(@p0,@p1,@p2,@p3)",
+                    behaviorId, seq, initialPath, "");
+                seq++;
+            }
+            foreach (var item in screenshots)
+            {
+                string base64 = null, clientPath = null;
+                var itemObj = item as Dictionary<string, object>;
+                if (itemObj != null)
+                {
+                    base64 = Conv.Get<string>(itemObj, "base64", "");
+                    clientPath = Conv.Get<string>(itemObj, "clientPath", "");
+                }
+                else base64 = Convert.ToString(item);
+                if (string.IsNullOrWhiteSpace(base64)) continue;
+                try
+                {
+                    var bytes = Convert.FromBase64String(base64);
+                    var path = FileStore.SaveFile(dir, DateTime.Now.ToString("yyyyMMdd_HHmmssfff") + "_" + seq + ".png", bytes, out string sha);
+                    Db.ExecBoth("INSERT OR REPLACE INTO BehaviorShots(BehaviorId,Seq,FilePath,ClientPath) VALUES(@p0,@p1,@p2,@p3)",
+                        behaviorId, seq, path, clientPath);
+                    Db.ExecBoth("INSERT INTO LoginShots(SessionId,StudentId,MachineName,Kind,FilePath,ClientPath,Keep) VALUES(@p0,@p1,@p2,'anomaly',@p3,@p4,1)",
+                        t.SessionId, t.StudentId, machine, path, clientPath);
+                    saved.Add(path);
+                    seq++;
+                }
+                catch (Exception ex) { Db.Log("登录异常截图保存失败: " + ex.Message); }
+            }
+            if (seq > 1)
+            {
+                var firstPath = !string.IsNullOrWhiteSpace(initialPath) ? initialPath : saved.FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(firstPath))
+                    Db.ExecBoth("UPDATE Behaviors SET FilePath=@p0 WHERE Id=@p1 AND (FilePath IS NULL OR FilePath='')", firstPath, behaviorId);
+            }
+            Ok(ctx, new Dictionary<string, object> { { "attached", true }, { "count", seq - 1 } });
+        }
+
+        /// <summary>收卷时清理未关联异常账号的初始登录截图。</summary>
+        private static void CleanupLoginShots(int sessionId)
+        {
+            DeleteLoginShotRows(sessionId, "initial", 0);
+        }
+
+        /// <summary>重新准备场次时清空本场全部登录截图。</summary>
+        private static void ClearAllLoginShots(int sessionId)
+        {
+            DeleteLoginShotRows(sessionId, null, null);
+        }
+
+        private static void DeleteLoginShotRows(int sessionId, string kind, int? keep)
+        {
+            var sql = "SELECT Id,FilePath FROM LoginShots WHERE SessionId=@p0";
+            if (kind != null) sql += " AND Kind='" + kind + "'";
+            if (keep != null) sql += " AND COALESCE(Keep,0)=" + keep.Value;
+            var rows = Db.Query(sql, sessionId);
+            foreach (var row in rows)
+            {
+                var rel = Db.Val<string>(row, "FilePath");
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(rel))
+                    {
+                        var full = Path.GetFullPath(Path.Combine(Cfg.DataRoot, rel.Replace('/', '\\')));
+                        var root = Path.GetFullPath(Cfg.DataRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                        if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(full)) File.Delete(full);
+                    }
+                }
+                catch (Exception ex) { Db.Log("清理登录截图失败: " + ex.Message); }
+            }
+            var del = "DELETE FROM LoginShots WHERE SessionId=@p0";
+            if (kind != null) del += " AND Kind='" + kind + "'";
+            if (keep != null) del += " AND COALESCE(Keep,0)=" + keep.Value;
+            Db.ExecBoth(del, sessionId);
+        }
+
+        private static void ClientUnlock(HttpListenerContext ctx)
+        {
+            var t = StudentToken(ctx);
+            if (t == null) return;
+            var pwd = Conv.Get<string>(Body(ctx), "pwd", "");
+            var teachers = Db.Query("SELECT Pwd FROM Teachers LIMIT 1");
+            if (teachers.Count == 0 || Db.Val<string>(teachers[0], "Pwd") != pwd)
+            {
+                Fail(ctx, "解锁密码不正确");
+                return;
+            }
+            Db.ExecBoth("UPDATE StudentLocks SET Locked=0,UnlockedAt=datetime('now','localtime') WHERE SessionId=@p0 AND StudentId=@p1",
+                t.SessionId, t.StudentId);
+            Ok(ctx, new Dictionary<string, object> { { "unlocked", true } });
+        }
+
+        /// <summary>服务端自身判定的异常（例如同一终端中途登录别人账号），没有客户端截图。</summary>
+        private static int RecordServerAnomaly(int sessionId, int studentId, string type, string detail)
+        {
+            Db.ExecBoth("INSERT INTO Behaviors(SessionId,StudentId,BType,Detail) VALUES(@p0,@p1,@p2,@p3)",
+                sessionId, studentId, type, detail);
+            var rows = Db.Query("SELECT MAX(Id) Id FROM Behaviors WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+            int behaviorId = rows.Count > 0 ? Db.Val<int>(rows[0], "Id") : 0;
+            Db.ExecBoth("INSERT INTO BehaviorAlerts(SessionId,StudentId,BehaviorId,BType,Detail) VALUES(@p0,@p1,@p2,@p3,@p4)",
+                sessionId, studentId, behaviorId, type, detail);
+            Db.ExecBoth("INSERT OR REPLACE INTO StudentLocks(SessionId,StudentId,Locked,Reason,BehaviorId,LockedAt,UnlockedAt) VALUES(@p0,@p1,1,@p2,@p3,datetime('now','localtime'),NULL)",
+                sessionId, studentId, type + "：" + detail, behaviorId);
+            Db.Log("服务端异常 " + type + " 场次" + sessionId + " 考生" + studentId);
+            return behaviorId;
         }
 
         private static void ClientImage(HttpListenerContext ctx)
@@ -382,7 +660,29 @@ namespace ExamSystem.Server
             if (st != "running") { Fail(ctx, "考试已结束，无需再次交卷"); return; }
 
             SubmitStudent(t.SessionId, t.StudentId, answered, digest, false);
-            Ok(ctx, new Dictionary<string, object> { { "msg", "已交卷，试卷已锁定" } });
+            var archive = ArchiveStudentPhase(t.SessionId, t.StudentId, ArchivePhaseSubmit);
+            bool archived = archive != null && Convert.ToBoolean(archive["ok"]);
+            if (archived)
+            {
+                using (var c = Db.OpenMain())
+                    Db.Exec(c, @"INSERT INTO ClearTasks(SessionId,StudentId,Status) VALUES(@p0,@p1,'pending')
+                        ON CONFLICT(SessionId,StudentId) DO UPDATE SET Status='pending',ReceiptAt=NULL,Reason=NULL",
+                        t.SessionId, t.StudentId);
+            }
+            else
+            {
+                Db.Log("考生交卷后归档失败 场次" + t.SessionId + " 考生" + t.StudentId + "：" + (archive == null ? "无返回" : Convert.ToString(archive["msg"])));
+            }
+
+            TryAutoCompleteExam(t.SessionId);
+            Ok(ctx, new Dictionary<string, object>
+            {
+                { "msg", archived ? "已交卷，考试数据已保存" : "已交卷，考试数据尚未保存完成" },
+                { "archived", archived },
+                { "path", archived ? archive["path"] : "" },
+                { "needsClear", archived },
+                { "examEnded", Db.Val<string>(Db.Query("SELECT Status FROM Sessions WHERE Id=@p0", t.SessionId)[0], "Status") == "archived" }
+            });
         }
 
         private static void ClientClearReceipt(HttpListenerContext ctx)

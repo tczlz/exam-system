@@ -108,6 +108,8 @@ namespace ExamSystem.Server
             switch (path)
             {
                 case "/api/overview": Overview(ctx); return;
+                case "/api/behavior/page": BehaviorPage(ctx); return;
+                case "/api/behavior/shot": BehaviorShot(ctx); return;
                 case "/api/media/upload": MediaUpload(ctx); return;
                 case "/api/q/list": QList(ctx); return;
                 case "/api/q/create": QCreate(ctx); return;
@@ -173,6 +175,9 @@ namespace ExamSystem.Server
                 case "/api/session/restart": SessionRestart(ctx); return;
                 case "/api/session/force": SessionForce(ctx); return;
                 case "/api/session/monitor": SessionMonitor(ctx); return;
+                case "/api/session/alert/ack": SessionAlertAck(ctx); return;
+                case "/api/session/notices": SessionNoticesApi(ctx); return;
+                case "/api/session/notice/ack": SessionNoticeAck(ctx); return;
                 case "/api/session/archive": SessionArchiveApi(ctx); return;
                 case "/api/session/verify": SessionVerifyApi(ctx); return;
                 case "/api/session/clear": SessionClear(ctx); return;
@@ -183,6 +188,11 @@ namespace ExamSystem.Server
                 case "/api/review/submit": ReviewSubmit(ctx); return;
                 case "/api/review/settings": ReviewSettings(ctx); return;
                 case "/api/session/reviewer": SessionReviewer(ctx); return;
+                case "/api/archive/list": ArchiveListApi(ctx); return;
+                case "/api/archive/unlock": ArchiveUnlockApi(ctx); return;
+                case "/api/archive/detail": ArchiveDetailApi(ctx); return;
+                case "/api/archive/file": ArchiveFileApi(ctx); return;
+                case "/api/archive/download": ArchiveDownloadApi(ctx); return;
                 case "/api/system/reset": SystemReset(ctx); return;
                 case "/api/export": ExportCsv(ctx); return;
                 case "/api/file": FileApi(ctx); return;
@@ -284,8 +294,10 @@ namespace ExamSystem.Server
                     {
                         ClearResults(c, tx);
                         Db.Exec(c, tx, @"UPDATE SessionStudents SET Submitted=0,SubmitAt=NULL,TotalScore=NULL,
-                            Reviewed=0,ReviewAt=NULL,SnapAnswered=0,SnapHash=NULL,LastSeen=NULL,MachineName=NULL,Status='joined'");
-                        Db.Exec(c, tx, @"UPDATE Sessions SET Status='prep',StartAt=NULL,EndAt=NULL,Code=NULL,ClearStatus=NULL,PausedAt=NULL,PausedRemainingSec=NULL,ExtraMinutes=0");
+                            Reviewed=0,ReviewAt=NULL,SnapAnswered=0,SnapHash=NULL,LastSeen=NULL,MachineName=NULL,Status='joined',
+                            Absent=0,AbsentAt=NULL,ArchiveAt=NULL,ArchivePhase=NULL");
+                        Db.Exec(c, tx, @"UPDATE Sessions SET Status='prep',StartAt=NULL,EndAt=NULL,Code=NULL,ClearStatus=NULL,PausedAt=NULL,PausedRemainingSec=NULL,ExtraMinutes=0,
+                            ExamArchiveAt=NULL,ExamArchiveDir=NULL,ReviewArchiveAt=NULL,ReviewArchiveDir=NULL,ArchiveRun=NULL");
                     }
                     else
                     {
@@ -339,6 +351,8 @@ namespace ExamSystem.Server
             Db.Exec(c, tx, "DELETE FROM ClearTasks");
             Db.Exec(c, tx, "DELETE FROM Attachments");
             Db.Exec(c, tx, "DELETE FROM Archives");
+            Db.Exec(c, tx, "DELETE FROM SessionArchives");
+            Db.Exec(c, tx, "DELETE FROM SessionNotices");
         }
 
         private static void Overview(HttpListenerContext ctx)
@@ -1308,8 +1322,10 @@ namespace ExamSystem.Server
                 CONVERT(NVARCHAR(20),s.EndAt,120) EndAt,s.DurationMin,s.ClearStatus,p.Name PaperName,p.TotalScore,
                 s.ShuffleSmall,s.ShuffleOptions,COALESCE(s.PausedRemainingSec,-1) PausedRemainingSec,
                 CONVERT(NVARCHAR(20),s.PausedAt,120) PausedAt,COALESCE(s.ExtraMinutes,0) ExtraMinutes,
+                CONVERT(NVARCHAR(20),s.ExamArchiveAt,120) ExamArchiveAt,CONVERT(NVARCHAR(20),s.ReviewArchiveAt,120) ReviewArchiveAt,s.ExamArchiveDir,s.ReviewArchiveDir,
                 (SELECT COUNT(1) FROM SessionStudents ss WHERE ss.SessionId=s.Id) Students,
-                (SELECT COUNT(1) FROM SessionStudents ss WHERE ss.SessionId=s.Id AND ss.Submitted=1) Submitted
+                (SELECT COUNT(1) FROM SessionStudents ss WHERE ss.SessionId=s.Id AND ss.Submitted=1 AND COALESCE(ss.Absent,0)=0) Submitted,
+                (SELECT COUNT(1) FROM SessionStudents ss WHERE ss.SessionId=s.Id AND COALESCE(ss.Absent,0)=1) Absent
                 FROM Sessions s JOIN Papers p ON p.Id=s.PaperId ORDER BY s.Id DESC");
             Ok(ctx, new Dictionary<string, object> { { "list", rows } });
         }
@@ -1496,8 +1512,8 @@ namespace ExamSystem.Server
                     FROM PaperItems pi JOIN Questions q ON q.Id=pi.QuestionId
                     LEFT JOIN PaperSections ps ON ps.PaperId=pi.PaperId AND ps.QType=pi.QType
                     WHERE pi.PaperId=(SELECT PaperId FROM Sessions WHERE Id=@p0)", id);
-                Db.Exec(c, "UPDATE Sessions SET Status='running', StartAt=GETDATE(), EndAt=@p0, PausedAt=NULL, PausedRemainingSec=NULL WHERE Id=@p1",
-                    end.HasValue ? (object)end.Value : DBNull.Value, id);
+                Db.Exec(c, "UPDATE Sessions SET Status='running', StartAt=GETDATE(), EndAt=@p0, PausedAt=NULL, PausedRemainingSec=NULL,ArchiveRun=@p2 WHERE Id=@p1",
+                    end.HasValue ? (object)end.Value : DBNull.Value, id, DateTime.Now.ToString("yyyyMMdd_HHmmssfff"));
                 // 开考后再添加的考生也使用本次 StartAt/EndAt，不修改本场考试时间
             }
             Db.Log("场次 " + id + " 开始，结束时间: " + (end.HasValue ? end.Value.ToString("yyyy-MM-dd HH:mm") : "手动"));
@@ -1522,10 +1538,21 @@ namespace ExamSystem.Server
 
             var students = Db.Query("SELECT StudentId FROM SessionStudents WHERE SessionId=@p0 AND Submitted=0", id);
             foreach (var s in students)
-                SubmitStudent(id, Db.Val<int>(s, "StudentId"), 0, null, true);
+            {
+                int studentId = Db.Val<int>(s, "StudentId");
+                SubmitStudent(id, studentId, 0, null, true);
+                var archive = ArchiveStudentPhase(id, studentId, ArchivePhaseSubmit);
+                if (archive != null && Convert.ToBoolean(archive["ok"]))
+                    using (var c = Db.OpenMain())
+                        Db.Exec(c, @"INSERT INTO ClearTasks(SessionId,StudentId,Status) VALUES(@p0,@p1,'pending')
+                            ON CONFLICT(SessionId,StudentId) DO UPDATE SET Status='pending',ReceiptAt=NULL,Reason=NULL",
+                            id, studentId);
+            }
 
             using (var c = Db.OpenMain())
                 Db.Exec(c, "UPDATE Sessions SET Status='finished', EndAt=GETDATE(), PausedAt=NULL, PausedRemainingSec=NULL WHERE Id=@p0", id);
+            CleanupLoginShots(id);
+            TryAutoCompleteExam(id);
             Db.Log("场次 " + id + " 已收卷，强制收卷 " + students.Count + " 人");
             return new OpResult { ok = true };
         }
@@ -1545,12 +1572,19 @@ namespace ExamSystem.Server
                 Db.Exec(c, "DELETE FROM Answers WHERE SessionId=@p0", id);
                 Db.Exec(c, "DELETE FROM Scores WHERE SessionId=@p0", id);
                 Db.Exec(c, "DELETE FROM Snapshots WHERE SessionId=@p0", id);
+                Db.Exec(c, "DELETE FROM BehaviorShots WHERE BehaviorId IN (SELECT Id FROM Behaviors WHERE SessionId=@p0)", id);
+                Db.Exec(c, "DELETE FROM BehaviorAlerts WHERE SessionId=@p0", id);
+                Db.Exec(c, "DELETE FROM StudentLocks WHERE SessionId=@p0", id);
                 Db.Exec(c, "DELETE FROM Behaviors WHERE SessionId=@p0", id);
                 Db.Exec(c, "DELETE FROM ClearTasks WHERE SessionId=@p0", id);
                 Db.Exec(c, "DELETE FROM Attachments WHERE SessionId=@p0", id);
-                Db.Exec(c, @"UPDATE SessionStudents SET Submitted=0,SubmitAt=NULL,TotalScore=NULL,Reviewed=0,ReviewAt=NULL,SnapAnswered=0,SnapHash=NULL,LastSeen=NULL,MachineName=NULL,Status='joined' WHERE SessionId=@p0", id);
-                Db.Exec(c, "UPDATE Sessions SET Status='prep',StartAt=NULL,EndAt=NULL,PausedAt=NULL,PausedRemainingSec=NULL,ExtraMinutes=0 WHERE Id=@p0", id);
+                Db.Exec(c, "DELETE FROM Archives WHERE SessionId=@p0", id);
+                Db.Exec(c, "DELETE FROM SessionArchives WHERE SessionId=@p0", id);
+                Db.Exec(c, "DELETE FROM SessionNotices WHERE SessionId=@p0", id);
+                Db.Exec(c, @"UPDATE SessionStudents SET Submitted=0,SubmitAt=NULL,TotalScore=NULL,Reviewed=0,ReviewAt=NULL,SnapAnswered=0,SnapHash=NULL,LastSeen=NULL,MachineName=NULL,Status='joined',Absent=0,AbsentAt=NULL,ArchiveAt=NULL,ArchivePhase=NULL WHERE SessionId=@p0", id);
+                Db.Exec(c, "UPDATE Sessions SET Status='prep',StartAt=NULL,EndAt=NULL,PausedAt=NULL,PausedRemainingSec=NULL,ExtraMinutes=0,ExamArchiveAt=NULL,ExamArchiveDir=NULL,ReviewArchiveAt=NULL,ReviewArchiveDir=NULL,ArchiveRun=NULL,ClearStatus=NULL WHERE Id=@p0", id);
             }
+            ClearAllLoginShots(id);
             Db.Log("场次 " + id + " 已重新准备（清空作答、评分和快照）");
             Ok(ctx, new Dictionary<string, object> { { "msg", "已重新准备，可以开始考试" } });
         }
@@ -1562,7 +1596,15 @@ namespace ExamSystem.Server
             var code = Conv.Get<string>(b, "code", "");
             var stu = Db.Query("SELECT St.Id studentId FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId WHERE ss.SessionId=@p0 AND st.Code=@p1", id, code);
             if (stu.Count == 0) { Fail(ctx, "该考生不在本场"); return; }
-            SubmitStudent(id, Db.Val<int>(stu[0], "studentId"), 0, null, true);
+            int sid = Db.Val<int>(stu[0], "studentId");
+            SubmitStudent(id, sid, 0, null, true);
+            var archive = ArchiveStudentPhase(id, sid, ArchivePhaseSubmit);
+            if (archive != null && Convert.ToBoolean(archive["ok"]))
+                using (var c = Db.OpenMain())
+                    Db.Exec(c, @"INSERT INTO ClearTasks(SessionId,StudentId,Status) VALUES(@p0,@p1,'pending')
+                        ON CONFLICT(SessionId,StudentId) DO UPDATE SET Status='pending',ReceiptAt=NULL,Reason=NULL",
+                        id, sid);
+            TryAutoCompleteExam(id);
             Ok(ctx, new Dictionary<string, object> { { "msg", "已强制收卷" } });
         }
 
@@ -1570,13 +1612,47 @@ namespace ExamSystem.Server
         {
             int id = Qi(ctx, "sessionId");
             var rows = Db.Query(@"SELECT st.Code,st.Name,st.Major,COALESCE(cl.Name,st.ClassName) ClassName,ss.Status,ss.Submitted,ss.TotalScore,
+                COALESCE(ss.Absent,0) Absent,CONVERT(NVARCHAR(20),ss.AbsentAt,120) AbsentAt,
                 CONVERT(NVARCHAR(20),ss.SubmitAt,120) SubmitAt,CONVERT(NVARCHAR(20),ss.LastSeen,120) LastSeen,
                 (SELECT COUNT(1) FROM Answers a WHERE a.SessionId=ss.SessionId AND a.StudentId=ss.StudentId) Answered,
-                (SELECT COUNT(1) FROM Behaviors b WHERE b.SessionId=ss.SessionId AND b.StudentId=ss.StudentId) Violations
+                (SELECT COUNT(1) FROM Behaviors b WHERE b.SessionId=ss.SessionId AND b.StudentId=ss.StudentId
+                    AND b.BType NOT IN ('切换窗口','窗口失去焦点')) Violations,
+                COALESCE((SELECT Locked FROM StudentLocks lk WHERE lk.SessionId=ss.SessionId AND lk.StudentId=ss.StudentId),0) Locked
                 FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId LEFT JOIN Classes cl ON cl.Id=st.ClassId
                 WHERE ss.SessionId=@p0 ORDER BY st.Code", id);
-            var session = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt FROM Sessions WHERE Id=@p0", id);
-            Ok(ctx, new Dictionary<string, object> { { "session", session.Count > 0 ? session[0] : null }, { "list", rows } });
+            var session = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,CONVERT(NVARCHAR(20),ExamArchiveAt,120) ExamArchiveAt,CONVERT(NVARCHAR(20),ReviewArchiveAt,120) ReviewArchiveAt FROM Sessions WHERE Id=@p0", id);
+            var alerts = Db.Query(@"SELECT a.Id,st.Code,st.Name,a.BehaviorId,a.BType,a.Detail,CONVERT(NVARCHAR(20),a.Ts,120) Ts
+                FROM BehaviorAlerts a JOIN Students st ON st.Id=a.StudentId
+                WHERE a.SessionId=@p0 AND COALESCE(a.Notified,0)=0 ORDER BY a.Id DESC", id);
+            var notices = Db.Query(@"SELECT Id,Kind,Message,CONVERT(NVARCHAR(20),Ts,120) Ts
+                FROM SessionNotices WHERE SessionId=@p0 AND COALESCE(Acknowledged,0)=0 ORDER BY Id", id);
+            Ok(ctx, new Dictionary<string, object> { { "session", session.Count > 0 ? session[0] : null }, { "list", rows }, { "alerts", alerts }, { "notices", notices } });
+        }
+
+        private static void SessionAlertAck(HttpListenerContext ctx)
+        {
+            var b = Body(ctx);
+            int id = Conv.Get<int>(b, "id", 0);
+            if (id <= 0) { Fail(ctx, "缺少提示 ID"); return; }
+            Db.ExecBoth("UPDATE BehaviorAlerts SET Notified=1 WHERE Id=@p0", id);
+            Ok(ctx, new Dictionary<string, object> { { "ok", true } });
+        }
+
+        private static void SessionNoticesApi(HttpListenerContext ctx)
+        {
+            int id = Qi(ctx, "sessionId");
+            var rows = Db.Query(@"SELECT Id,Kind,Message,CONVERT(NVARCHAR(20),Ts,120) Ts
+                FROM SessionNotices WHERE SessionId=@p0 AND COALESCE(Acknowledged,0)=0 ORDER BY Id", id);
+            Ok(ctx, new Dictionary<string, object> { { "list", rows } });
+        }
+
+        private static void SessionNoticeAck(HttpListenerContext ctx)
+        {
+            var b = Body(ctx);
+            int id = Conv.Get<int>(b, "id", 0);
+            if (id <= 0) { Fail(ctx, "缺少提示 ID"); return; }
+            Db.ExecBoth("UPDATE SessionNotices SET Acknowledged=1 WHERE Id=@p0", id);
+            Ok(ctx, new Dictionary<string, object> { { "ok", true } });
         }
 
         // ==================== 判分 ====================
@@ -1694,6 +1770,7 @@ namespace ExamSystem.Server
             {
                 var sess = Db.Query(c, "SELECT COUNT(1) n FROM Sessions WHERE Id=@p0", sessionId);
                 if (Convert.ToInt32(sess[0]["n"]) == 0) { Fail(ctx, "考试场次不存在"); return; }
+                if (ReviewArchiveCompleted(sessionId)) { Fail(ctx, "评阅数据已保存，评卷设置不能再修改"); return; }
                 Db.Exec(c, "UPDATE Sessions SET AutoGradeObjective=@p0,MultiPartialScore=@p1 WHERE Id=@p2",
                     autoGrade ? 1 : 0, multiPartial ? 1 : 0, sessionId);
                 int rescored = RegradeSubmitted(c, sessionId, autoGrade, multiPartial);
@@ -1728,8 +1805,11 @@ namespace ExamSystem.Server
         {
             int id = Qi(ctx, "sessionId");
             var rows = Db.Query(@"SELECT st.Code,st.Name,st.Major,COALESCE(cl.Name,st.ClassName) ClassName,ss.Submitted,ss.TotalScore,
-                COALESCE(ss.Reviewed,0) Reviewed,CONVERT(NVARCHAR(20),ss.ReviewAt,120) ReviewAt,CONVERT(NVARCHAR(20),ss.SubmitAt,120) SubmitAt,
-                COALESCE(adj.Adjusted,0) Adjusted
+                COALESCE(ss.Reviewed,0) Reviewed,COALESCE(ss.Absent,0) Absent,CONVERT(NVARCHAR(20),ss.AbsentAt,120) AbsentAt,
+                CONVERT(NVARCHAR(20),ss.ReviewAt,120) ReviewAt,CONVERT(NVARCHAR(20),ss.SubmitAt,120) SubmitAt,
+                COALESCE(adj.Adjusted,0) Adjusted,
+                (SELECT COUNT(1) FROM Behaviors b WHERE b.SessionId=ss.SessionId AND b.StudentId=ss.StudentId
+                    AND b.BType NOT IN ('切换窗口','窗口失去焦点')) Violations
                 FROM SessionStudents ss
                 JOIN Students st ON st.Id=ss.StudentId
                 LEFT JOIN Classes cl ON cl.Id=st.ClassId
@@ -1892,6 +1972,11 @@ namespace ExamSystem.Server
             var comment = Conv.Get<string>(b, "comment", "");
             var reason = Conv.Get<string>(b, "reason", "");
             var token = Auth.Get(ctx);
+            if (ReviewArchiveCompleted(sessionId))
+            {
+                Fail(ctx, "评阅数据已保存，成绩不可再修改");
+                return;
+            }
 
             var stu = Db.Query("SELECT Id FROM Students WHERE Code=@p0", code);
             if (stu.Count == 0) { Fail(ctx, "考生不存在"); return; }
@@ -1924,8 +2009,13 @@ namespace ExamSystem.Server
             Ok(ctx, null);
         }
 
-        /// <summary>
-        /// 提交评阅：所有“有作答内容”的题目都必须已有有效分数；未作答题目按 0 分处理。
+        private static bool ReviewArchiveCompleted(int sessionId)
+        {
+            var rows = Db.Query("SELECT ReviewArchiveAt FROM Sessions WHERE Id=@p0", sessionId);
+            return rows.Count > 0 && Db.Val<string>(rows[0], "ReviewArchiveAt") != null;
+        }
+
+        /// <summary>提交评阅：所有“有作答内容”的题目都必须已有有效分数；未作答题目按 0 分处理。</summary>
         /// 存在缺分题目时不记录为已评阅，并返回具体题号提示。
         /// </summary>
         private static void ReviewSubmit(HttpListenerContext ctx)
@@ -1936,9 +2026,11 @@ namespace ExamSystem.Server
             if (sessionId <= 0) { Fail(ctx, "考试场次不正确"); return; }
             if (code.Length == 0) { Fail(ctx, "考生不正确"); return; }
 
+            if (ReviewArchiveCompleted(sessionId)) { Fail(ctx, "评阅数据已保存，不能再提交评阅"); return; }
             var stu = Db.Query("SELECT Id FROM Students WHERE Code=@p0", code);
             if (stu.Count == 0) { Fail(ctx, "考生不存在"); return; }
             int studentId = Db.Val<int>(stu[0], "Id");
+            decimal total = 0m;
 
             using (var c = Db.OpenMain())
             {
@@ -1979,17 +2071,24 @@ namespace ExamSystem.Server
                 }
 
                 var totalRow = Db.Query(c, "SELECT COALESCE(SUM(Score),0) s FROM Scores WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
-                decimal total = Scorer.Round1(Db.Val<decimal>(totalRow[0], "s"));
+                total = Scorer.Round1(Db.Val<decimal>(totalRow[0], "s"));
                 Db.Exec(c, "UPDATE SessionStudents SET Reviewed=1,ReviewAt=GETDATE(),TotalScore=@p0 WHERE SessionId=@p1 AND StudentId=@p2",
                     total, sessionId, studentId);
                 Db.Log("评阅提交 场次" + sessionId + " 考生" + code + " 总分" + total);
-                Ok(ctx, new Dictionary<string, object>
-                {
-                    { "reviewed", true },
-                    { "total", total },
-                    { "missing", new List<object>() }
-                });
             }
+
+            Dictionary<string, object> reviewArchive = null;
+            int submitted = 0, reviewed = 0;
+            if (ReviewExportReady(sessionId, out submitted, out reviewed))
+                reviewArchive = ArchiveReviewPhase(sessionId, "阅卷全部完成自动触发");
+            Ok(ctx, new Dictionary<string, object>
+            {
+                { "reviewed", true },
+                { "total", total },
+                { "missing", new List<object>() },
+                { "reviewArchived", reviewArchive != null && Convert.ToBoolean(reviewArchive["ok"]) },
+                { "reviewArchiveMsg", reviewArchive == null ? "" : Convert.ToString(reviewArchive["msg"]) }
+            });
         }
 
         private static void ExportCsv(HttpListenerContext ctx)

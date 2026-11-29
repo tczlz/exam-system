@@ -70,6 +70,38 @@ namespace ExamSystem.Client
             });
         }
 
+        /// <summary>一次异常的四张定时截图一起上传；客户端本地已另存。</summary>
+        public Dictionary<string, object> ReportViolationBatch(string type, string detail, List<object> screenshots)
+        {
+            return Post("/api/client/violation", new Dictionary<string, object>
+            {
+                { "type", type }, { "detail", detail }, { "screenshots", screenshots }
+            });
+        }
+
+        public Dictionary<string, object> Unlock(string pwd)
+        {
+            return Post("/api/client/unlock", new Dictionary<string, object> { { "pwd", pwd ?? "" } });
+        }
+
+        /// <summary>第一次成功登录时上传登录界面（含服务器 IP），服务端按场次+机器只保留第一张。</summary>
+        public Dictionary<string, object> ReportLoginShot(string screenshotBase64, string clientPath)
+        {
+            return Post("/api/client/login-shot", new Dictionary<string, object>
+            {
+                { "screenshot", screenshotBase64 ?? "" }, { "clientPath", clientPath ?? "" }
+            });
+        }
+
+        /// <summary>中途登录别人账号时补传登录界面截图 2 张，与初始截图组成 3 张证据。</summary>
+        public Dictionary<string, object> ReportLoginAnomalyShots(int behaviorId, List<object> screenshots)
+        {
+            return Post("/api/client/login-anomaly", new Dictionary<string, object>
+            {
+                { "behaviorId", behaviorId }, { "screenshots", screenshots }
+            });
+        }
+
         public Dictionary<string, object> Submit(int answered, string digest)
         {
             return Post("/api/client/submit", new Dictionary<string, object> { { "answered", answered }, { "digest", digest } });

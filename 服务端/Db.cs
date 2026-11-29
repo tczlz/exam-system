@@ -35,6 +35,10 @@ namespace ExamSystem.Server
             catch (Exception ex) { Log("评阅状态字段迁移失败: " + ex.Message); }
             try { using (var c = OpenBak()) MigrateSessionReview(c); }
             catch (Exception ex) { Log("备份库评阅状态字段迁移失败: " + ex.Message); }
+            try { using (var c = OpenMain()) MigrateSessionArchive(c); }
+            catch (Exception ex) { Log("自动归档字段迁移失败: " + ex.Message); }
+            try { using (var c = OpenBak()) MigrateSessionArchive(c); }
+            catch (Exception ex) { Log("备份库自动归档字段迁移失败: " + ex.Message); }
         }
 
         private static void EnsureDbFile(string conn)
@@ -108,6 +112,27 @@ namespace ExamSystem.Server
             if (!cols.Contains("ReviewAt")) Exec(c, "ALTER TABLE SessionStudents ADD COLUMN ReviewAt TEXT NULL");
         }
 
+        /// <summary>自动归档 / 缺考字段（旧库升级）</summary>
+        private static void MigrateSessionArchive(SQLiteConnection c)
+        {
+            var cols = new HashSet<string>();
+            foreach (var r in Query(c, "PRAGMA table_info(Sessions)"))
+                cols.Add(Val<string>(r, "name"));
+            if (!cols.Contains("ExamArchiveAt")) Exec(c, "ALTER TABLE Sessions ADD COLUMN ExamArchiveAt TEXT NULL");
+            if (!cols.Contains("ExamArchiveDir")) Exec(c, "ALTER TABLE Sessions ADD COLUMN ExamArchiveDir TEXT NULL");
+            if (!cols.Contains("ReviewArchiveAt")) Exec(c, "ALTER TABLE Sessions ADD COLUMN ReviewArchiveAt TEXT NULL");
+            if (!cols.Contains("ReviewArchiveDir")) Exec(c, "ALTER TABLE Sessions ADD COLUMN ReviewArchiveDir TEXT NULL");
+            if (!cols.Contains("ArchiveRun")) Exec(c, "ALTER TABLE Sessions ADD COLUMN ArchiveRun TEXT NULL");
+
+            var ssCols = new HashSet<string>();
+            foreach (var r in Query(c, "PRAGMA table_info(SessionStudents)"))
+                ssCols.Add(Val<string>(r, "name"));
+            if (!ssCols.Contains("Absent")) Exec(c, "ALTER TABLE SessionStudents ADD COLUMN Absent INTEGER NOT NULL DEFAULT 0");
+            if (!ssCols.Contains("AbsentAt")) Exec(c, "ALTER TABLE SessionStudents ADD COLUMN AbsentAt TEXT NULL");
+            if (!ssCols.Contains("ArchiveAt")) Exec(c, "ALTER TABLE SessionStudents ADD COLUMN ArchiveAt TEXT NULL");
+            if (!ssCols.Contains("ArchivePhase")) Exec(c, "ALTER TABLE SessionStudents ADD COLUMN ArchivePhase TEXT NULL");
+        }
+
         /// <summary>题型在卷面上的默认大题名称</summary>
         public static string QTypeName(string t)
         {
@@ -170,17 +195,23 @@ namespace ExamSystem.Server
             "CREATE TABLE IF NOT EXISTS Papers(Id INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT NOT NULL, TotalScore NUMERIC NOT NULL, Status TEXT NOT NULL DEFAULT 'draft', Spec TEXT NULL, PublishedAt TEXT NULL, CreatedAt TEXT DEFAULT (datetime('now','localtime')), Reviewer TEXT NULL)",
             "CREATE TABLE IF NOT EXISTS PaperItems(Id INTEGER PRIMARY KEY AUTOINCREMENT, PaperId INTEGER NOT NULL, QuestionId INTEGER NOT NULL, QType TEXT NOT NULL, Seq INTEGER NOT NULL, Score NUMERIC NOT NULL)",
             "CREATE TABLE IF NOT EXISTS PaperSections(Id INTEGER PRIMARY KEY AUTOINCREMENT, PaperId INTEGER NOT NULL, QType TEXT NOT NULL, Name TEXT NOT NULL, Seq INTEGER NOT NULL, Score NUMERIC NOT NULL DEFAULT 0, CreatedAt TEXT DEFAULT (datetime('now','localtime')))",
-            "CREATE TABLE IF NOT EXISTS Sessions(Id INTEGER PRIMARY KEY AUTOINCREMENT, PaperId INTEGER NOT NULL, Name TEXT NOT NULL, Mode TEXT NOT NULL, StartAt TEXT NULL, EndAt TEXT NULL, DurationMin INTEGER NULL, Status TEXT NOT NULL DEFAULT 'prep', Code TEXT NULL, ClearStatus TEXT NULL, CreatedAt TEXT DEFAULT (datetime('now','localtime')), ShuffleSmall INTEGER NOT NULL DEFAULT 0, ShuffleOptions INTEGER NOT NULL DEFAULT 1, ReviewerText TEXT NULL, ReviewerMediaId INTEGER NULL, PausedAt TEXT NULL, PausedRemainingSec INTEGER NULL, ExtraMinutes INTEGER NOT NULL DEFAULT 0, AutoGradeObjective INTEGER NOT NULL DEFAULT 1, MultiPartialScore INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE IF NOT EXISTS Sessions(Id INTEGER PRIMARY KEY AUTOINCREMENT, PaperId INTEGER NOT NULL, Name TEXT NOT NULL, Mode TEXT NOT NULL, StartAt TEXT NULL, EndAt TEXT NULL, DurationMin INTEGER NULL, Status TEXT NOT NULL DEFAULT 'prep', Code TEXT NULL, ClearStatus TEXT NULL, CreatedAt TEXT DEFAULT (datetime('now','localtime')), ShuffleSmall INTEGER NOT NULL DEFAULT 0, ShuffleOptions INTEGER NOT NULL DEFAULT 1, ReviewerText TEXT NULL, ReviewerMediaId INTEGER NULL, PausedAt TEXT NULL, PausedRemainingSec INTEGER NULL, ExtraMinutes INTEGER NOT NULL DEFAULT 0, AutoGradeObjective INTEGER NOT NULL DEFAULT 1, MultiPartialScore INTEGER NOT NULL DEFAULT 0, ExamArchiveAt TEXT NULL, ExamArchiveDir TEXT NULL, ReviewArchiveAt TEXT NULL, ReviewArchiveDir TEXT NULL, ArchiveRun TEXT NULL)",
             "CREATE TABLE IF NOT EXISTS Students(Id INTEGER PRIMARY KEY AUTOINCREMENT, Code TEXT NOT NULL UNIQUE, Name TEXT NOT NULL, ClassName TEXT NULL, Pwd TEXT NOT NULL DEFAULT '123456', Major TEXT NULL, ClassId INTEGER NULL, Status TEXT NOT NULL DEFAULT 'active', DeletedAt TEXT NULL)",
             "CREATE TABLE IF NOT EXISTS Classes(Id INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT NOT NULL, Note TEXT NULL, Status TEXT NOT NULL DEFAULT 'active', CreatedAt TEXT DEFAULT (datetime('now','localtime')), ArchivedAt TEXT NULL)",
-            "CREATE TABLE IF NOT EXISTS SessionStudents(SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, Seed INTEGER NOT NULL, Status TEXT NOT NULL DEFAULT 'joined', JoinedAt TEXT NULL, SubmitAt TEXT NULL, Submitted INTEGER NOT NULL DEFAULT 0, TotalScore NUMERIC NULL, SnapAnswered INTEGER NULL, SnapHash TEXT NULL, LastSeen TEXT NULL, MachineName TEXT NULL, Reviewed INTEGER NOT NULL DEFAULT 0, ReviewAt TEXT NULL, PRIMARY KEY(SessionId,StudentId))",
+            "CREATE TABLE IF NOT EXISTS SessionStudents(SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, Seed INTEGER NOT NULL, Status TEXT NOT NULL DEFAULT 'joined', JoinedAt TEXT NULL, SubmitAt TEXT NULL, Submitted INTEGER NOT NULL DEFAULT 0, TotalScore NUMERIC NULL, SnapAnswered INTEGER NULL, SnapHash TEXT NULL, LastSeen TEXT NULL, MachineName TEXT NULL, Reviewed INTEGER NOT NULL DEFAULT 0, ReviewAt TEXT NULL, Absent INTEGER NOT NULL DEFAULT 0, AbsentAt TEXT NULL, ArchiveAt TEXT NULL, ArchivePhase TEXT NULL, PRIMARY KEY(SessionId,StudentId))",
             "CREATE TABLE IF NOT EXISTS Snapshots(SessionId INTEGER NOT NULL, QuestionId INTEGER NOT NULL, Seq INTEGER NOT NULL, QType TEXT NOT NULL, DisplayName TEXT NULL, Stem TEXT NOT NULL, OptionsJson TEXT NULL, AnswerJson TEXT NULL, Score NUMERIC NOT NULL, SectionName TEXT NULL, PRIMARY KEY(SessionId,QuestionId))",
             "CREATE TABLE IF NOT EXISTS Answers(SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, QuestionId INTEGER NOT NULL, AnswerJson TEXT NOT NULL, AnswerText TEXT NULL, ClientTs INTEGER NOT NULL, UpdatedAt TEXT DEFAULT (datetime('now','localtime')), PRIMARY KEY(SessionId,StudentId,QuestionId))",
             "CREATE TABLE IF NOT EXISTS Scores(SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, QuestionId INTEGER NOT NULL, Score NUMERIC NOT NULL, AutoScore NUMERIC NULL, Comment TEXT NULL, AdjustReason TEXT NULL, Operator TEXT NULL, UpdatedAt TEXT DEFAULT (datetime('now','localtime')), PRIMARY KEY(SessionId,StudentId,QuestionId))",
             "CREATE TABLE IF NOT EXISTS Behaviors(Id INTEGER PRIMARY KEY AUTOINCREMENT, SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, BType TEXT NOT NULL, Detail TEXT NULL, FilePath TEXT NULL, Ts TEXT DEFAULT (datetime('now','localtime')))",
+            "CREATE TABLE IF NOT EXISTS BehaviorShots(BehaviorId INTEGER NOT NULL, Seq INTEGER NOT NULL, FilePath TEXT NOT NULL, ClientPath TEXT NULL, Ts TEXT DEFAULT (datetime('now','localtime')), PRIMARY KEY(BehaviorId,Seq))",
+            "CREATE TABLE IF NOT EXISTS BehaviorAlerts(Id INTEGER PRIMARY KEY AUTOINCREMENT, SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, BehaviorId INTEGER NULL, BType TEXT NOT NULL, Detail TEXT NULL, Ts TEXT DEFAULT (datetime('now','localtime')), Notified INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE IF NOT EXISTS StudentLocks(SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, Locked INTEGER NOT NULL DEFAULT 0, Reason TEXT NULL, BehaviorId INTEGER NULL, LockedAt TEXT NULL, UnlockedAt TEXT NULL, PRIMARY KEY(SessionId,StudentId))",
+            "CREATE TABLE IF NOT EXISTS LoginShots(Id INTEGER PRIMARY KEY AUTOINCREMENT, SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, MachineName TEXT NULL, Kind TEXT NOT NULL, FilePath TEXT NOT NULL, ClientPath TEXT NULL, Keep INTEGER NOT NULL DEFAULT 0, Ts TEXT DEFAULT (datetime('now','localtime')))",
             "CREATE TABLE IF NOT EXISTS Media(Id INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT NULL, Mime TEXT NULL, Bytes BLOB NOT NULL, SizeBytes INTEGER NULL, Owner TEXT NULL, CreatedAt TEXT DEFAULT (datetime('now','localtime')))",
             "CREATE TABLE IF NOT EXISTS Attachments(Id INTEGER PRIMARY KEY AUTOINCREMENT, SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, QuestionId INTEGER NOT NULL, RelPath TEXT NOT NULL, Format TEXT NULL, SizeBytes INTEGER NULL, Sha256 TEXT NULL, UploadedAt TEXT DEFAULT (datetime('now','localtime')))",
             "CREATE TABLE IF NOT EXISTS Archives(SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, Path TEXT NOT NULL, Sha256 TEXT NULL, AnsweredCount INTEGER NULL, CreatedAt TEXT DEFAULT (datetime('now','localtime')), PRIMARY KEY(SessionId,StudentId))",
+            "CREATE TABLE IF NOT EXISTS SessionArchives(Id INTEGER PRIMARY KEY AUTOINCREMENT, SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, Phase TEXT NOT NULL, Path TEXT NOT NULL, Sha256 TEXT NULL, AnsweredCount INTEGER NULL, CreatedAt TEXT DEFAULT (datetime('now','localtime')))",
+            "CREATE TABLE IF NOT EXISTS SessionNotices(Id INTEGER PRIMARY KEY AUTOINCREMENT, SessionId INTEGER NOT NULL, Kind TEXT NOT NULL, Message TEXT NOT NULL, Ts TEXT DEFAULT (datetime('now','localtime')), Acknowledged INTEGER NOT NULL DEFAULT 0)",
             "CREATE TABLE IF NOT EXISTS ClearTasks(SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, Status TEXT NOT NULL DEFAULT 'pending', ReceiptAt TEXT NULL, Reason TEXT NULL, PRIMARY KEY(SessionId,StudentId))",
             "CREATE TABLE IF NOT EXISTS OpLogs(Id INTEGER PRIMARY KEY AUTOINCREMENT, Operator TEXT, Action TEXT, Detail TEXT, Ts TEXT DEFAULT (datetime('now','localtime')))",
             "CREATE TABLE IF NOT EXISTS BackupLogs(Id INTEGER PRIMARY KEY AUTOINCREMENT, Kind TEXT, Path TEXT, SizeBytes INTEGER NULL, Sha256 TEXT NULL, Ts TEXT DEFAULT (datetime('now','localtime')))",

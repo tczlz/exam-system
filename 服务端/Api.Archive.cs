@@ -11,46 +11,236 @@ namespace ExamSystem.Server
     {
         // ==================== 归档 ====================
 
+        internal const string ArchivePhaseSubmit = "交卷归档";
+        internal const string ArchivePhaseExam = "考试归档";
+        internal const string ArchivePhaseReview = "阅卷归档";
+        private static readonly object ArchiveGate = new object();
+
+        /// <summary>兼容旧手动接口：现在只允许对已收卷且尚未完成考试归档的场次补做一次自动归档。</summary>
         private static void SessionArchiveApi(HttpListenerContext ctx)
         {
             var b = Body(ctx);
             int id = Conv.Get<int>(b, "sessionId", 0);
-            var rows = Db.Query("SELECT Id,Status,Name FROM Sessions WHERE Id=@p0", id);
+            var rows = Db.Query("SELECT Id,Status,ExamArchiveAt FROM Sessions WHERE Id=@p0", id);
             if (rows.Count == 0) { Fail(ctx, "场次不存在"); return; }
             var st = Db.Val<string>(rows[0], "Status");
-            if (st == "running") { Fail(ctx, "考试尚未收卷，不能归档"); return; }
-            if (st != "finished" && st != "archived") { Fail(ctx, "场次状态不允许归档（" + st + "）"); return; }
-
-            int count = 0;
-            foreach (var ss in Db.Query("SELECT StudentId FROM SessionStudents WHERE SessionId=@p0", id))
+            if (st == "running" || st == "paused") { Fail(ctx, "考试尚未结束，不能保存考试数据"); return; }
+            if (st == "prep" || st == "scheduled") { Fail(ctx, "场次状态不允许保存考试数据（" + st + "）"); return; }
+            var result = ArchiveExamPhase(id, "手动补归档");
+            if (Convert.ToBoolean(result["ok"]) != true)
             {
-                BuildArchive(id, Db.Val<int>(ss, "StudentId"));
-                count++;
+                Fail(ctx, Convert.ToString(result["msg"]));
+                return;
             }
-
-            var tag = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-            using (var c = Db.OpenMain())
-                Db.Exec(c, "UPDATE Sessions SET Status='archived' WHERE Id=@p0", id);
-
-            // 场次全量备份：数据库快照 + 原始文件清单
-            var dbBak = BackupSvc.DbSnapshot(Path.Combine("S" + id.ToString("D3")), tag);
-            var manifest = BackupSvc.MirrorOriginalFiles("S" + id.ToString("D3"));
-
-            Ok(ctx, new Dictionary<string, object>
-            {
-                { "archived", count }, { "dbBackup", dbBak }, { "manifest", manifest }
-            });
+            Ok(ctx, result);
         }
 
-        private static void BuildArchive(int sessionId, int studentId)
+        /// <summary>单个考生交卷后立即归档当前阶段。归档成功后才允许清除该生本地缓存。</summary>
+        internal static Dictionary<string, object> ArchiveStudentPhase(int sessionId, int studentId, string phase)
+        {
+            try { return BuildArchive(sessionId, studentId, phase); }
+            catch (Exception ex)
+            {
+                Db.Log("逐生归档失败 场次" + sessionId + " 考生" + studentId + " 阶段" + phase + "：" + ex.Message);
+                return new Dictionary<string, object> { { "ok", false }, { "msg", ex.Message } };
+            }
+        }
+
+        /// <summary>全部考生完成后自动归档考试阶段，并生成独立备份。</summary>
+        internal static Dictionary<string, object> ArchiveExamPhase(int sessionId, string trigger)
+        {
+            lock (ArchiveGate)
+            {
+                var sess = Db.Query("SELECT Id,Status,ExamArchiveAt,Name FROM Sessions WHERE Id=@p0", sessionId);
+                if (sess.Count == 0) return new Dictionary<string, object> { { "ok", false }, { "msg", "场次不存在" } };
+                if (Db.Val<string>(sess[0], "ExamArchiveAt") != null)
+                    return new Dictionary<string, object> { { "ok", true }, { "skipped", true }, { "msg", "考试数据已保存" } };
+
+                int okCount = 0, failed = 0;
+                foreach (var ss in Db.Query("SELECT StudentId FROM SessionStudents WHERE SessionId=@p0", sessionId))
+                {
+                    var r = ArchiveStudentPhase(sessionId, Db.Val<int>(ss, "StudentId"), ArchivePhaseExam);
+                    if (Convert.ToBoolean(r["ok"])) okCount++; else failed++;
+                }
+
+                if (failed > 0)
+                {
+                    Db.Log("场次 " + sessionId + " 考试归档失败 " + failed + " 人，暂不标记考试归档完成");
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", false },
+                        { "archived", okCount },
+                        { "failed", failed },
+                        { "msg", "有 " + failed + " 人数据保存失败，请检查日志" }
+                    };
+                }
+
+                var tag = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                var subDir = "S" + sessionId.ToString("D3") + "_考试归档_" + tag;
+                var dir = Path.Combine(Cfg.BackupRoot, subDir);
+                using (var c = Db.OpenMain())
+                    Db.Exec(c, "UPDATE Sessions SET Status='archived',ExamArchiveAt=GETDATE(),ExamArchiveDir=@p0 WHERE Id=@p1", dir, sessionId);
+
+                var dbBak = BackupSvc.CreateSessionBundle(sessionId, ArchivePhaseExam, subDir, tag);
+                var message = "考试完成，数据保存成功。";
+                InsertSessionNotice(sessionId, "考试完成", message);
+                Db.Log("场次 " + sessionId + " 自动考试归档完成（" + trigger + "），考生 " + okCount + " 人，失败 " + failed + " 人，备份 " + (string.IsNullOrEmpty(dbBak) ? "失败" : dbBak));
+
+                return new Dictionary<string, object>
+                {
+                    { "ok", failed == 0 },
+                    { "archived", okCount },
+                    { "failed", failed },
+                    { "archiveDir", dir },
+                    { "dbBackup", dbBak },
+                    { "msg", failed == 0 ? message : "有 " + failed + " 人数据保存失败，请检查日志" }
+                };
+            }
+        }
+
+        /// <summary>
+        /// 已归档场次的补检：所有交卷或缺考考生的评阅都完成后，自动做阅卷归档。
+        /// 用于兼容旧版本已收卷、已评阅但尚未走过新版自动归档的场次。
+        /// </summary>
+        internal static void TryAutoReviewArchive(int sessionId)
+        {
+            var sess = Db.Query("SELECT Status,ExamArchiveAt,ReviewArchiveAt FROM Sessions WHERE Id=@p0", sessionId);
+            if (sess.Count == 0) return;
+            if (Db.Val<string>(sess[0], "ExamArchiveAt") == null || Db.Val<string>(sess[0], "ReviewArchiveAt") != null) return;
+            int submitted, reviewed;
+            if (!ReviewExportReady(sessionId, out submitted, out reviewed)) return;
+            ArchiveReviewPhase(sessionId, "全员评阅完成自动补归档");
+        }
+
+        /// <summary>全部已交卷考生评阅完成后自动归档阅卷阶段，独立存放且不再允许改分。</summary>
+        internal static Dictionary<string, object> ArchiveReviewPhase(int sessionId, string trigger)
+        {
+            lock (ArchiveGate)
+            {
+                var sess = Db.Query("SELECT Id,ExamArchiveAt,ReviewArchiveAt FROM Sessions WHERE Id=@p0", sessionId);
+                if (sess.Count == 0) return new Dictionary<string, object> { { "ok", false }, { "msg", "场次不存在" } };
+                if (Db.Val<string>(sess[0], "ExamArchiveAt") == null)
+                    return new Dictionary<string, object> { { "ok", false }, { "msg", "考试数据尚未保存完成" } };
+                if (Db.Val<string>(sess[0], "ReviewArchiveAt") != null)
+                    return new Dictionary<string, object> { { "ok", true }, { "skipped", true }, { "msg", "评阅数据已保存" } };
+
+                int submitted, reviewed;
+                if (!ReviewExportReady(sessionId, out submitted, out reviewed))
+                    return new Dictionary<string, object> { { "ok", false }, { "msg", "还有答卷未完成评阅" } };
+
+                int okCount = 0, failed = 0;
+                foreach (var ss in Db.Query("SELECT StudentId FROM SessionStudents WHERE SessionId=@p0", sessionId))
+                {
+                    var r = ArchiveStudentPhase(sessionId, Db.Val<int>(ss, "StudentId"), ArchivePhaseReview);
+                    if (Convert.ToBoolean(r["ok"])) okCount++; else failed++;
+                }
+
+                if (failed > 0)
+                {
+                    Db.Log("场次 " + sessionId + " 阅卷归档失败 " + failed + " 人，暂不标记阅卷归档完成");
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", false },
+                        { "archived", okCount },
+                        { "failed", failed },
+                        { "msg", "有 " + failed + " 人数据保存失败，请检查日志" }
+                    };
+                }
+
+                var tag = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                var subDir = "S" + sessionId.ToString("D3") + "_阅卷归档_" + tag;
+                var dir = Path.Combine(Cfg.BackupRoot, subDir);
+                using (var c = Db.OpenMain())
+                    Db.Exec(c, "UPDATE Sessions SET ReviewArchiveAt=GETDATE(),ReviewArchiveDir=@p0 WHERE Id=@p1", dir, sessionId);
+
+                var dbBak = BackupSvc.CreateSessionBundle(sessionId, ArchivePhaseReview, subDir, tag);
+                var message = "阅卷全部完成，数据保存成功。";
+                InsertSessionNotice(sessionId, "阅卷完成", message);
+                Db.Log("场次 " + sessionId + " 自动阅卷归档完成（" + trigger + "），考生 " + okCount + " 人，失败 " + failed + " 人，备份 " + (string.IsNullOrEmpty(dbBak) ? "失败" : dbBak));
+
+                return new Dictionary<string, object>
+                {
+                    { "ok", failed == 0 },
+                    { "archived", okCount },
+                    { "failed", failed },
+                    { "archiveDir", dir },
+                    { "dbBackup", dbBak },
+                    { "msg", failed == 0 ? message : "有 " + failed + " 人数据保存失败，请检查日志" }
+                };
+            }
+        }
+
+        internal static void InsertSessionNotice(int sessionId, string kind, string message)
+        {
+            Db.ExecBoth("INSERT INTO SessionNotices(SessionId,Kind,Message) VALUES(@p0,@p1,@p2)", sessionId, kind, message);
+        }
+
+        /// <summary>
+        /// 考试收尾自动判定：考试开始 30 分钟后仍未登录的考生记缺考；
+        /// 所有考生都已交卷或缺考时，自动结束并归档考试数据。
+        /// </summary>
+        internal static void TryAutoCompleteExam(int sessionId)
+        {
+            var sess = Db.Query("SELECT Id,Status,StartAt,ExamArchiveAt FROM Sessions WHERE Id=@p0", sessionId);
+            if (sess.Count == 0) return;
+            var st = Db.Val<string>(sess[0], "Status");
+            if (st != "running" && st != "paused" && st != "finished") return;
+            if (Db.Val<string>(sess[0], "ExamArchiveAt") != null) return;
+
+            MarkAbsentees(sessionId);
+            var unresolved = Db.Query("SELECT COUNT(1) n FROM SessionStudents WHERE SessionId=@p0 AND COALESCE(Submitted,0)=0 AND COALESCE(Absent,0)=0", sessionId);
+            if (Convert.ToInt32(unresolved[0]["n"]) > 0) return;
+
+            if (st != "finished")
+                using (var c = Db.OpenMain())
+                    Db.Exec(c, "UPDATE Sessions SET Status='finished',EndAt=GETDATE(),PausedAt=NULL,PausedRemainingSec=NULL WHERE Id=@p0", sessionId);
+
+            CleanupLoginShots(sessionId);
+            ArchiveExamPhase(sessionId, "全员完成自动触发");
+        }
+
+        /// <summary>开始 30 分钟后仍从未登录的考生，标记缺考并禁止再登录。</summary>
+        internal static void MarkAbsentees(int sessionId)
+        {
+            var sess = Db.Query("SELECT StartAt FROM Sessions WHERE Id=@p0", sessionId);
+            if (sess.Count == 0) return;
+            var startText = Db.Val<string>(sess[0], "StartAt");
+            if (string.IsNullOrEmpty(startText)) return;
+            DateTime start;
+            if (!DateTime.TryParse(startText, out start)) return;
+            if (DateTime.Now < start.AddMinutes(30)) return;
+
+            var absent = Db.Query(@"SELECT StudentId FROM SessionStudents
+                WHERE SessionId=@p0 AND COALESCE(Submitted,0)=0 AND COALESCE(Absent,0)=0
+                  AND LastSeen IS NULL", sessionId);
+            foreach (var a in absent)
+            {
+                int studentId = Db.Val<int>(a, "StudentId");
+                using (var c = Db.OpenMain())
+                    Db.Exec(c, @"UPDATE SessionStudents SET Absent=1,AbsentAt=GETDATE(),Submitted=1,SubmitAt=GETDATE(),
+                        TotalScore=0,Reviewed=1,ReviewAt=GETDATE(),SnapAnswered=0,SnapHash=NULL,Status='absent'
+                        WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+                Db.Log("场次 " + sessionId + " 考生 " + studentId + " 开始30分钟未登录，标记缺考");
+            }
+        }
+
+        private static Dictionary<string, object> BuildArchive(int sessionId, int studentId, string phase)
         {
             var stu = Db.Query("SELECT Code,Name,ClassName FROM Students WHERE Id=@p0", studentId);
-            if (stu.Count == 0) return;
+            if (stu.Count == 0) return new Dictionary<string, object> { { "ok", false }, { "msg", "考生不存在" } };
             var code = Db.Val<string>(stu[0], "Code");
             var name = Db.Val<string>(stu[0], "Name");
             var cls = Db.Val<string>(stu[0], "ClassName");
-            var sess = Db.Query("SELECT Name FROM Sessions WHERE Id=@p0", sessionId);
+            var sess = Db.Query("SELECT Name,ArchiveRun FROM Sessions WHERE Id=@p0", sessionId);
             var sessionName = sess.Count > 0 ? Db.Val<string>(sess[0], "Name") : "场次" + sessionId;
+            var run = sess.Count > 0 ? Db.Val<string>(sess[0], "ArchiveRun") : null;
+            if (string.IsNullOrEmpty(run))
+            {
+                run = "legacy_" + DateTime.Now.ToString("yyyyMMdd_HHmmssfff");
+                Db.ExecBoth("UPDATE Sessions SET ArchiveRun=@p0 WHERE Id=@p1", run, sessionId);
+            }
+            var state = Db.Query("SELECT COALESCE(Absent,0) Absent,COALESCE(TotalScore,0) TotalScore FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+            bool isAbsent = state.Count > 0 && Db.Val<int>(state[0], "Absent") != 0;
 
             var snaps = Db.Query("SELECT QuestionId,Seq,QType,DisplayName,Stem,OptionsJson,AnswerJson,Score FROM Snapshots WHERE SessionId=@p0 ORDER BY Seq", sessionId);
             var answers = Db.Query("SELECT QuestionId,AnswerJson,AnswerText,ClientTs FROM Answers WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
@@ -60,7 +250,7 @@ namespace ExamSystem.Server
             var scoreMap = new Dictionary<int, decimal>();
             foreach (var s in scores) scoreMap[Db.Val<int>(s, "QuestionId")] = Db.Val<decimal>(s, "Score");
 
-            var dir = Path.Combine(Cfg.DataRoot, "答案归档", FileStore.SessionTag(sessionId), code);
+            var dir = Path.Combine(Cfg.DataRoot, "答案归档", FileStore.SessionTag(sessionId), phase, run, code);
             Directory.CreateDirectory(dir);
 
             var sbAnswer = new StringBuilder();
@@ -68,6 +258,8 @@ namespace ExamSystem.Server
             sbAnswer.AppendLine("姓名: " + name);
             sbAnswer.AppendLine("班级: " + cls);
             sbAnswer.AppendLine("场次: " + FileStore.SessionTag(sessionId) + " " + sessionName);
+            sbAnswer.AppendLine("归档阶段: " + phase);
+            sbAnswer.AppendLine("缺考: " + (isAbsent ? "是" : "否"));
             sbAnswer.AppendLine("归档时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             sbAnswer.AppendLine("=" + new string('=', 70));
 
@@ -138,33 +330,63 @@ namespace ExamSystem.Server
                 sbAnswer.AppendLine("得分: " + Scorer.Round1(got).ToString("0.#") + " / " + Scorer.Round1(full).ToString("0.#"));
             }
 
-            var p1 = Path.Combine(dir, "答卷.txt");
-            var p2 = Path.Combine(dir, "题目快照.txt");
-            var p3 = Path.Combine(dir, "作答时间线.txt");
-            File.WriteAllText(p1, sbAnswer.ToString(), Encoding.UTF8);
-            File.WriteAllText(p2, sbSnap.ToString(), Encoding.UTF8);
-            File.WriteAllText(p3, sbTimeline.ToString(), Encoding.UTF8);
+            var answerBytes = Encoding.UTF8.GetBytes(sbAnswer.ToString());
+            var snapBytes = Encoding.UTF8.GetBytes(sbSnap.ToString());
+            var timelineBytes = Encoding.UTF8.GetBytes(sbTimeline.ToString());
 
-            var digest = FileStore.Sha256File(p1) + FileStore.Sha256File(p2) + FileStore.Sha256File(p3);
-            var summary = Path.Combine(dir, "归档摘要.txt");
-            File.WriteAllText(summary,
+            var sha1 = ArchiveStorage.Sha256Hex(answerBytes);
+            var sha2 = ArchiveStorage.Sha256Hex(snapBytes);
+            var sha3 = ArchiveStorage.Sha256Hex(timelineBytes);
+            var digest = sha1 + sha2 + sha3;
+            var summaryText =
+                "归档阶段: " + phase + Environment.NewLine +
+                "缺考: " + (isAbsent ? "是" : "否") + Environment.NewLine +
                 "已答题量: " + answered + Environment.NewLine +
-                "答卷.txt  SHA256: " + FileStore.Sha256File(p1) + Environment.NewLine +
-                "题目快照.txt  SHA256: " + FileStore.Sha256File(p2) + Environment.NewLine +
-                "作答时间线.txt  SHA256: " + FileStore.Sha256File(p3) + Environment.NewLine +
-                "生成时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + Environment.NewLine, Encoding.UTF8);
+                "答卷.txt  SHA256: " + sha1 + Environment.NewLine +
+                "题目快照.txt  SHA256: " + sha2 + Environment.NewLine +
+                "作答时间线.txt  SHA256: " + sha3 + Environment.NewLine +
+                "生成时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + Environment.NewLine;
+            var summaryBytes = Encoding.UTF8.GetBytes(summaryText);
 
-            // 只读，防篡改
-            foreach (var f in new[] { p1, p2, p3, summary })
+            // 压缩包本身和包内条目都只用数字命名，使用统一口令加密存储。
+            ArchiveStorage.WritePackage(dir, new List<ArchiveBlob>
             {
-                try { File.SetAttributes(f, FileAttributes.ReadOnly); } catch { }
+                new ArchiveBlob("1", answerBytes),
+                new ArchiveBlob("2", snapBytes),
+                new ArchiveBlob("3", timelineBytes),
+                new ArchiveBlob("4", summaryBytes)
+            });
+
+            // 清理旧版遗留的中英文散落文件，避免归档目录继续保留明文数据。
+            foreach (var oldName in new[] { "答卷.txt", "题目快照.txt", "作答时间线.txt", "归档摘要.txt" })
+            {
+                var oldFile = Path.Combine(dir, oldName);
+                try
+                {
+                    if (File.Exists(oldFile))
+                    {
+                        File.SetAttributes(oldFile, FileAttributes.Normal);
+                        File.Delete(oldFile);
+                    }
+                }
+                catch { }
             }
 
+            var sha = AnswerDigest.Sha256(digest);
             Db.ExecBoth(@"INSERT INTO Archives(SessionId,StudentId,Path,Sha256,AnsweredCount) VALUES(@p0,@p1,@p2,@p3,@p4)
                 ON CONFLICT(SessionId,StudentId) DO UPDATE SET
                     Path=excluded.Path, Sha256=excluded.Sha256, AnsweredCount=excluded.AnsweredCount,
                     CreatedAt=datetime('now','localtime')",
-                sessionId, studentId, dir, AnswerDigest.Sha256(digest), answered);
+                sessionId, studentId, dir, sha, answered);
+            Db.ExecBoth(@"INSERT INTO SessionArchives(SessionId,StudentId,Phase,Path,Sha256,AnsweredCount)
+                VALUES(@p0,@p1,@p2,@p3,@p4,@p5)", sessionId, studentId, phase, dir, sha, answered);
+            Db.ExecBoth("UPDATE SessionStudents SET ArchiveAt=GETDATE(),ArchivePhase=@p0 WHERE SessionId=@p1 AND StudentId=@p2",
+                phase, sessionId, studentId);
+
+            return new Dictionary<string, object>
+            {
+                { "ok", true }, { "path", dir }, { "sha256", sha }, { "answered", answered }, { "phase", phase }
+            };
         }
 
         /// <summary>兼容两种时间戳：毫秒（&lt;1e12）与 .NET Ticks</summary>
@@ -270,7 +492,7 @@ namespace ExamSystem.Server
 
         private static Dictionary<string, object> VerifySession(int id)
         {
-            var students = Db.Query(@"SELECT st.Code,st.Name,ss.SnapAnswered,ss.SnapHash,
+            var students = Db.Query(@"SELECT st.Code,st.Name,ss.SnapAnswered,ss.SnapHash,COALESCE(ss.Absent,0) Absent,
                 (SELECT COUNT(1) FROM Answers a WHERE a.SessionId=ss.SessionId AND a.StudentId=ss.StudentId) DbAnswered
                 FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId WHERE ss.SessionId=@p0 ORDER BY st.Code", id);
             var archives = Db.Query("SELECT StudentId,AnsweredCount,Path FROM Archives WHERE SessionId=@p0", id);
@@ -293,12 +515,17 @@ namespace ExamSystem.Server
                 // 主库与归档
                 var arc = arcMap.ContainsKey(studentId) ? arcMap[studentId] : null;
                 var arcCount = arc == null ? -1 : Db.Val<int>(arc, "AnsweredCount");
-                if (arcCount < 0) issues.Add("归档包缺失");
-                else if (arcCount != dbCount) issues.Add("归档已答 " + arcCount + " 题，与主库 " + dbCount + " 题不一致");
+                if (arcCount < 0) issues.Add("数据包缺失");
+                else if (arcCount != dbCount) issues.Add("保存数据已答 " + arcCount + " 题，与主库 " + dbCount + " 题不一致");
 
-                // 客户端快照
+                // 客户端快照（缺考考生没有客户端连接，不要求快照）
                 object snapObj = s["SnapAnswered"];
-                if (snapObj == null)
+                bool isAbsent = Db.Val<int>(s, "Absent") != 0;
+                if (isAbsent)
+                {
+                    // 缺考按 0 题归档，主库与归档的一致性在上方已校验。
+                }
+                else if (snapObj == null)
                 {
                     if (Db.Val<bool>(s, "Submitted")) issues.Add("客户端未回传快照，无法比对");
                 }
@@ -356,7 +583,7 @@ namespace ExamSystem.Server
             var rows = Db.Query("SELECT Status FROM Sessions WHERE Id=@p0", id);
             if (rows.Count == 0) { Fail(ctx, "场次不存在"); return; }
             var st = Db.Val<string>(rows[0], "Status");
-            if (st != "archived") { Fail(ctx, "归档未完成，禁止下发清除指令"); return; }
+            if (st != "archived") { Fail(ctx, "考试数据尚未保存完成，禁止下发清除指令"); return; }
 
             var verify = VerifySession(id);
             var exceptions = verify["exceptions"] as List<Dictionary<string, object>>;
@@ -370,7 +597,7 @@ namespace ExamSystem.Server
             {
                 Db.Exec(c, "DELETE FROM ClearTasks WHERE SessionId=@p0", id);
                 Db.Exec(c, @"INSERT INTO ClearTasks(SessionId,StudentId,Status)
-                    SELECT @p0, StudentId, 'pending' FROM SessionStudents WHERE SessionId=@p0", id);
+                    SELECT @p0, StudentId, 'pending' FROM SessionStudents WHERE SessionId=@p0 AND COALESCE(Absent,0)=0", id);
                 Db.Exec(c, "UPDATE Sessions SET ClearStatus='pending' WHERE Id=@p0", id);
                 var token = Auth.Get(ctx);
                 Db.Exec(c, "INSERT INTO OpLogs(Operator,Action,Detail) VALUES(@p0,@p1,@p2)",

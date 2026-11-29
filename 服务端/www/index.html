@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>考试系统 · 教师端</title>
+<title>考试系统 · 服务端</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -15,7 +15,7 @@
       <div class="brand-mark">考</div>
       <div>
         <div class="brand-name">线上考试系统</div>
-        <div class="brand-sub">教师端 · 局域网单机部署</div>
+        <div class="brand-sub">服务端 · β0.0.1</div>
       </div>
     </div>
 
@@ -43,25 +43,33 @@
 
 <!-- 主体 -->
 <div id="app" class="app hidden">
-  <aside class="sidebar">
-    <div class="side-logo"><span class="brand-mark small">考</span><span>考试系统</span></div>
+  <aside class="sidebar" id="sidebar">
+    <div class="side-logo">
+      <span class="brand-mark small">考</span>
+      <span class="side-title">考试系统</span>
+      <button class="side-toggle" id="btn-side-toggle" type="button" title="收起菜单" aria-label="收起菜单">‹</button>
+    </div>
     <nav class="nav">
-      <a class="nav-item active" data-page="overview">概览</a>
-      <a class="nav-item" data-page="questions">题库</a>
-      <a class="nav-item" data-page="students">考生</a>
-      <a class="nav-item" data-page="compose">试卷</a>
-      <a class="nav-item" data-page="sessions">考试</a>
-      <a class="nav-item" data-page="review">阅卷</a>
-      <a class="nav-item" data-page="scores">成绩</a>
+      <a class="nav-item active" data-page="overview" data-short="概" title="概览"><span class="nav-label">概览</span><span class="nav-short">概</span></a>
+      <a class="nav-item" data-page="questions" data-short="题" title="题库"><span class="nav-label">题库</span><span class="nav-short">题</span></a>
+      <a class="nav-item" data-page="students" data-short="生" title="考生"><span class="nav-label">考生</span><span class="nav-short">生</span></a>
+      <a class="nav-item" data-page="compose" data-short="卷" title="试卷"><span class="nav-label">试卷</span><span class="nav-short">卷</span></a>
+      <a class="nav-item" data-page="sessions" data-short="考" title="考试"><span class="nav-label">考试</span><span class="nav-short">考</span></a>
+      <a class="nav-item" data-page="review" data-short="阅" title="阅卷"><span class="nav-label">阅卷</span><span class="nav-short">阅</span></a>
+      <a class="nav-item" data-page="scores" data-short="绩" title="成绩"><span class="nav-label">成绩</span><span class="nav-short">绩</span></a>
     </nav>
     <div class="side-foot" id="side-foot"></div>
   </aside>
 
   <main class="main">
     <header class="topbar">
-      <div class="crumb" id="crumb">概览</div>
+      <div class="topbar-left">
+        <div class="crumb" id="crumb">概览</div>
+        <button class="archive-magic" id="btn-archive-center" type="button" tabindex="-1" aria-label="更多"></button>
+      </div>
       <div class="top-right">
         <span class="server" id="server-info"></span>
+        <span class="app-version">β0.0.1</span>
         <span class="avatar" id="avatar">管</span>
       </div>
     </header>
@@ -234,10 +242,10 @@
             <div class="btn-row">
               <button class="btn" id="btn-refresh-mon">刷新</button>
               <button class="btn" id="btn-verify">三方校验</button>
-              <button class="btn" id="btn-archive">归档</button>
               <button class="btn danger" id="btn-clear">下发清除</button>
             </div>
           </div>
+          <div id="monitor-alert" class="monitor-alert hidden"></div>
           <div id="monitor-list" class="table-wrap"></div>
           <div id="verify-box" class="verify-box"></div>
         </div>
@@ -246,15 +254,15 @@
       <!-- 阅卷 -->
       <section id="page-review" class="page hidden">
         <div class="card">
-          <div class="card-head"><h2>阅卷</h2>
-            <button class="btn" id="btn-load-review">刷新</button>
-          </div>
+          <div class="card-head"><h2>阅卷</h2></div>
+          <div id="rv-summary" class="review-summary"></div>
           <div id="rv-grading" style="margin-bottom:12px"></div>
           <div id="rv-reviewer" style="margin-bottom:12px"></div>
           <div class="review-layout">
             <div class="review-left"><div id="rv-students" class="student-list"></div></div>
             <div class="review-right" id="rv-sheet"><div class="empty">选择左侧考生查看答卷</div></div>
           </div>
+          <div id="rv-submit-bar" class="review-submit-bar hidden"></div>
         </div>
       </section>
 
@@ -262,7 +270,10 @@
       <section id="page-scores" class="page hidden">
         <div class="card">
           <div class="card-head"><h2>成绩</h2>
-            <button class="btn" id="btn-load-scores">刷新</button>
+            <div class="score-search">
+              <input id="score-search" type="search" placeholder="输入学号或姓名模糊查询" autocomplete="off">
+              <button class="btn" id="btn-score-search">查询</button>
+            </div>
             <button class="btn primary" id="btn-export">导出成绩</button>
           </div>
           <div id="score-list" class="table-wrap"></div>

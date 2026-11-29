@@ -1,9 +1,11 @@
 # 构建产物
-bin/
-obj/
+[Bb]in/
+[Oo]bj/
 .vs/
 *.user
 *.suo
+*.cache
+*.pdb
 
 # 运行数据与备份
 *.db
@@ -18,4 +20,6 @@ obj/
 # 日志与临时文件
 *.log
 *.tmp
-*.cache
+
+# 发布压缩包
+*.zip

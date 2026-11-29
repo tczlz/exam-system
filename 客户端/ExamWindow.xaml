@@ -17,6 +17,7 @@
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock x:Name="TxtSession" Text="考试进行中" FontSize="17" FontWeight="Bold"/>
                     <TextBlock x:Name="TxtStudent" Text="考生" FontSize="12" Foreground="{StaticResource TextMuted}" Margin="0,4,0,0"/>
+                    <TextBlock Text="β0.0.1" FontSize="12" Foreground="#000000" Margin="0,3,0,0"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
@@ -89,8 +90,19 @@
                 <TextBlock x:Name="MaskTitle" Text="等待监考教师开始考试" FontSize="20" FontWeight="Bold"
                            HorizontalAlignment="Center" Margin="0,18,0,0"/>
                 <TextBlock x:Name="MaskSub" Text="请保持本页面开启，考试开始后自动加载试卷" FontSize="13"
-                           Foreground="{StaticResource TextMuted}" HorizontalAlignment="Center" Margin="0,10,0,0"/>
+                           Foreground="{StaticResource TextMuted}" HorizontalAlignment="Center" Margin="0,10,0,0"
+                           MaxWidth="620" TextWrapping="Wrap" TextAlignment="Center" LineHeight="22"/>
                 <Button Content="重新检测" Style="{StaticResource GhostButton}" Width="120" Margin="0,22,0,0" Click="BtnRecheck_Click"/>
+                <StackPanel x:Name="UnlockPanel" Visibility="Collapsed" HorizontalAlignment="Center" Margin="0,18,0,0">
+                    <TextBlock Text="监考教师输入服务器登录密码后解锁" FontSize="12"
+                               Foreground="{StaticResource TextMuted}" HorizontalAlignment="Center" Margin="0,0,0,8"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <PasswordBox x:Name="PwdUnlock" Width="220" Height="36" FontSize="14" Padding="8,0"
+                                     VerticalContentAlignment="Center" PasswordChar="●"/>
+                        <Button Content="解锁并继续" Width="108" Height="36" Margin="10,0,0,0"
+                                Click="BtnUnlock_Click"/>
+                    </StackPanel>
+                </StackPanel>
             </StackPanel>
         </Border>
     </Grid>
