@@ -194,7 +194,7 @@ namespace ExamSystem.Server
                 ".ok-empty{color:#067647}.foot{margin-top:15px;color:#98a2b3;font-size:12px}" +
                 "@media(max-width:720px){.page{padding:18px 12px}th:nth-child(1),td:nth-child(1){display:none}.page-head{flex-direction:column}}" +
                 "</style></head><body><div class=\"page\">" + body +
-                "<div class=\"foot\">异常记录来自考生客户端行为日志。</div></div></body></html>";
+                "<div class=\"foot\">异常记录来自考试端行为日志。</div></div></body></html>";
 
             var bytes = Encoding.UTF8.GetBytes(html);
             ctx.Response.StatusCode = status;

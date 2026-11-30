@@ -2654,7 +2654,7 @@ function openExtendExam(id) {
     <div class="form-grid">
       <div class="field"><label>延长分钟</label><input id="ext-min" type="number" min="1" max="600" value="10"></div>
     </div>
-    <div class="hint" style="margin-top:10px">${paused ? '暂停期间延长，继续后按新的剩余时间计时。' : '延长后结束时间顺延，考生端会自动刷新倒计时。'}</div>
+    <div class="hint" style="margin-top:10px">${paused ? '暂停期间延长，继续后按新的剩余时间计时。' : '延长后结束时间顺延，考试端会自动刷新倒计时。'}</div>
     <div class="btn-row" style="justify-content:flex-end;margin-top:14px">
       <button class="btn" onclick="closeModal()">取消</button>
       <button class="btn primary" onclick="doExtendExam(${id})">确定延时</button>
@@ -2681,7 +2681,7 @@ async function genCode(id) {
     showModal('本次考试码', `
       <div class="code-big">${esc(d.code)}</div>
       <div class="code-meta">服务器 ${esc(d.ip)}:${d.port}<br>
-      客户端输入考试码连接。</div>
+      考试端输入考试码连接。</div>
       <div class="hint" style="margin-top:14px;text-align:center">更换服务器地址后需重新生成。</div>`);
     loadExamPanel();
   } catch (e) { toast(e.message); }
@@ -2812,7 +2812,7 @@ function showMonitorAlert(a) {
   el.innerHTML = `<b>检测到异常：${esc(a.Name || '')}（${esc(a.Code || '')}）</b>
     <span class="time">${esc(a.Ts || '')}</span><br>
     异常类型：${esc(a.BType || '')}${a.Detail ? '　' + esc(a.Detail) : ''}<br>
-    客户端已锁定，需监考教师在考生端输入服务器登录密码解锁。`;
+    考试端已锁定，需监考教师在考试端输入服务器登录密码解锁。`;
 }
 
 function playMonitorBeep() {
@@ -2840,15 +2840,15 @@ async function doVerify() {
     const ex = (d.exceptions || []).map(e => `<tr><td>${esc(e.code)}</td><td>${esc(e.name)}</td><td>${e.dbAnswered}</td><td>${e.archiveAnswered}</td><td>${e.clientAnswered == null ? '未回传' : e.clientAnswered}</td><td class="wrap">${esc((e.issues || []).join('；'))}</td></tr>`).join('');
     $('#verify-box').innerHTML = `<div class="check ${d.pass === d.total ? 'ok' : 'bad'}"><span class="st">${d.pass === d.total ? '通过' : '异常'}</span>
       <span>三方校验 ${d.pass}/${d.total} 人一致${d.exceptions.length ? '，异常 ' + d.exceptions.length + ' 人' : ''}</span></div>
-      ${ex ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>学号</th><th>姓名</th><th>主库</th><th>数据保存</th><th>客户端</th><th>问题</th></tr></thead><tbody>${ex}</tbody></table></div>` : ''}`;
+      ${ex ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>学号</th><th>姓名</th><th>主库</th><th>数据保存</th><th>考试端</th><th>问题</th></tr></thead><tbody>${ex}</tbody></table></div>` : ''}`;
   } catch (e) { toast(e.message); }
 }
 async function doClear() {
   if (!MONITOR_ID) return;
-  if (!confirm('下发清除？客户端删除本场缓存，服务端保留考试数据。')) return;
+  if (!confirm('下发清除？考试端删除本场缓存，服务端保留考试数据。')) return;
   try {
     const d = await api('/api/session/clear', { sessionId: CUR_SESSION });
-    toast('已下发，待客户端回执（' + d.tasks + ' 台）');
+    toast('已下发，待考试端回执（' + d.tasks + ' 台）');
     const st = await api('/api/session/clearstatus?sessionId=' + CUR_SESSION, undefined, 'GET');
     $('#verify-box').innerHTML += `<div class="hint" style="margin-top:12px">清除回执：` +
       (st.summary || []).map(x => `${x.Status} ${x.n}`).join('，') + '</div>';

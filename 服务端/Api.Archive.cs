@@ -527,12 +527,12 @@ namespace ExamSystem.Server
                 }
                 else if (snapObj == null)
                 {
-                    if (Db.Val<bool>(s, "Submitted")) issues.Add("客户端未回传快照，无法比对");
+                    if (Db.Val<bool>(s, "Submitted")) issues.Add("考试端未回传快照，无法比对");
                 }
                 else
                 {
                     int clientCount = Convert.ToInt32(snapObj);
-                    if (clientCount != dbCount) issues.Add("客户端已答 " + clientCount + " 题，与主库 " + dbCount + " 题不一致");
+                    if (clientCount != dbCount) issues.Add("考试端已答 " + clientCount + " 题，与主库 " + dbCount + " 题不一致");
                     var clientHash = Db.Val<string>(s, "SnapHash");
                     var dbHash = ComputeDigest(id, studentId);
                     if (!string.IsNullOrEmpty(clientHash) && clientHash != dbHash) issues.Add("答案摘要不一致");

@@ -15,7 +15,7 @@ namespace ExamSystem.Client
             _instanceMutex = new Mutex(true, "Global\\ExamSystemClient_SingleInstance", out bool created);
             if (!created)
             {
-                MessageBox.Show("考试客户端已在运行，请勿重复打开。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show("考试端已在运行，请勿重复打开。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
                 Shutdown();
                 return;
             }
