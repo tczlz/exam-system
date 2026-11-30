@@ -122,19 +122,21 @@
                   <option value="use_asc">使用次数少→多</option>
                 </select>
               </div>
-              <div class="q-search">
-                <input id="q-keyword" placeholder="搜索题干">
-                <button class="btn" id="btn-q-search">搜索</button>
+              <div class="q-toolbar-row">
+                <div class="q-search">
+                  <input id="q-keyword" placeholder="搜索题干">
+                  <button class="btn" id="btn-q-search">搜索</button>
+                </div>
+                <button class="btn primary" id="btn-new-q">新增题目</button>
+                <button class="btn primary" id="btn-import-q">批量导入</button>
+                <button class="btn primary" id="btn-template">下载模板</button>
+                <span class="bulk-actions" id="bulk-q-normal">
+                  <button class="btn primary" id="btn-q-move" disabled>移动到文件夹</button>
+                  <button class="btn primary" id="btn-q-del" disabled>删除</button>
+                </span>
+                <button class="btn primary" id="chip-q-trash">回收站</button>
+                <input type="file" id="q-file" accept=".xls,.xlsx" style="display:none">
               </div>
-              <button class="btn primary" id="btn-new-q">新增题目</button>
-              <button class="btn primary" id="btn-import-q">批量导入</button>
-              <button class="btn primary" id="btn-template">下载模板</button>
-              <span class="bulk-actions" id="bulk-q-normal">
-                <button class="btn primary" id="btn-q-move" disabled>移动到文件夹</button>
-                <button class="btn primary" id="btn-q-del" disabled>删除</button>
-              </span>
-              <button class="btn primary" id="chip-q-trash">回收站</button>
-              <input type="file" id="q-file" accept=".xls,.xlsx" style="display:none">
             </div>
 
             <div class="bulk-bar">

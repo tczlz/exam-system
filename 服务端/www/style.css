@@ -128,6 +128,7 @@ td.wrap{white-space:normal;max-width:420px}
 .q-search{display:flex;align-items:center;gap:6px}
 .q-search input{width:180px;height:36px}
 .q-search .btn{height:36px}
+.q-toolbar-row{flex:0 0 100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .score-search{display:flex;align-items:center;gap:6px;margin-left:auto}
 .score-search input{width:220px;height:36px}
 .score-search .btn{height:36px}
