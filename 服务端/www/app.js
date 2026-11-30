@@ -1955,6 +1955,8 @@ function updatePaperSectionLabel(sectionId) {
 function renderPaperEditor() {
   const body = $('#pe-body');
   if (!body || !PE_DETAIL) return;
+  const meta = document.querySelector('#modal .pe-meta');
+  if (meta) meta.classList.remove('hidden');
   PE_VIEW = 'structure';
   PE_SECTION = 0;
   const secs = PE_DETAIL.sections || [];
@@ -2171,18 +2173,19 @@ function renderPaperSection() {
   const actual = items.reduce((n, it) => n + peScore(it.Score), 0);
   const diff = Math.abs(actual - peScore(s.Score)) >= 0.01;
   const isDraft = !PE_DETAIL.paper || PE_DETAIL.paper.Status !== 'published';
+  const meta = document.querySelector('#modal .pe-meta');
+  if (meta) meta.classList.add('hidden');
   body.innerHTML = `
-    <div class="pe-subhead">
-      <button class="btn mini" onclick="backToPaperStructure()">← 返回试卷结构</button>
-      <b>${esc(QTYPE_NAMES[s.QType] || s.Name)}</b>
-      <span class="hint ${diff ? 'pe-bad' : ''}">总分 ${peScore(s.Score)} 分 · ${items.length} 题 · 实际 ${actual} 分${diff ? `（差 ${(actual - peScore(s.Score)).toFixed(2)}）` : ''}</span>
-    </div>
-    <div class="pe-toolbar">
+    <div class="pe-sec-edit-head">
+      <div class="pe-sec-edit-title">
+        <b>${esc(QTYPE_NAMES[s.QType] || s.Name)}</b>
+        <span class="hint ${diff ? 'pe-bad' : ''}">总分 ${peScore(s.Score)} 分 · ${items.length} 题 · 实际 ${actual} 分${diff ? `（差 ${(actual - peScore(s.Score)).toFixed(2)}）` : ''}</span>
+      </div>
       <button class="btn mini primary" onclick="openQuestionPicker()">从题库选题</button>
-      <button class="btn mini danger" id="pe-batch-del" onclick="deleteSelectedPaperItems()" disabled>批量删除</button>
-      <button class="btn mini" onclick="balancePaperSection()">平均分配</button>
-      <button class="btn mini" onclick="validateCurrentPaper()">校验试卷</button>
+    </div>
+    <div class="pe-sec-edit-tools">
       <span class="hint" id="pe-selected-hint">已选 0 题</span>
+      <button class="btn mini danger" id="pe-batch-del" onclick="deleteSelectedPaperItems()" disabled>批量删除</button>
     </div>
     <div id="pe-pick-panel" class="pe-pick-panel hidden">
       <div class="pe-pick-head">
@@ -2209,7 +2212,11 @@ function renderPaperSection() {
     <div id="pe-checks" class="pe-checks"></div>
     <div class="pe-footer">
       <button class="btn" onclick="backToPaperStructure()">返回试卷结构</button>
-      <button class="btn primary" onclick="finishPaperEdit(${isDraft ? 'true' : 'false'})">${isDraft ? '完成组卷' : '完成并校验'}</button>
+      <span class="pe-footer-actions">
+        <button class="btn" onclick="balancePaperSection()">平均分配</button>
+        <button class="btn" onclick="validateCurrentPaper()">校验试卷</button>
+        <button class="btn primary" onclick="finishPaperEdit(${isDraft ? 'true' : 'false'})">${isDraft ? '完成组卷' : '完成并校验'}</button>
+      </span>
     </div>`;
   updatePaperSelection();
   if (PE_PICK_LIST.length) renderPaperPicker();
