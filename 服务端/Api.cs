@@ -196,7 +196,7 @@ namespace ExamSystem.Server
                 case "/api/archive/download": ArchiveDownloadApi(ctx); return;
                 case "/api/system/reset": SystemReset(ctx); return;
                 case "/api/network": NetworkApi(ctx); return;
-                case "/api/export": ExportCsv(ctx); return;
+                case "/api/export": ExportExcel(ctx); return;
                 case "/api/file": FileApi(ctx); return;
                 default: Fail(ctx, "接口不存在: " + path); return;
             }
@@ -2093,38 +2093,92 @@ namespace ExamSystem.Server
             });
         }
 
-        private static void ExportCsv(HttpListenerContext ctx)
+        private static void ExportExcel(HttpListenerContext ctx)
         {
             int id = Qi(ctx, "sessionId");
-            var session = Db.Query("SELECT Name FROM Sessions WHERE Id=@p0", id);
-            var rows = Db.Query(@"SELECT st.Code,st.Name,st.Major,COALESCE(cl.Name,st.ClassName) ClassName,ss.Submitted,ss.TotalScore
+            var session = Db.Query("SELECT Name,PaperId FROM Sessions WHERE Id=@p0", id);
+            if (session.Count == 0) { Fail(ctx, "考试场次不存在"); return; }
+            string sessionName = Db.Val<string>(session[0], "Name");
+            int paperId = Db.Val<int>(session[0], "PaperId");
+
+            // 大题顺序以试卷结构为准；历史试卷缺少大题结构时退回快照中的分节信息。
+            var secRows = Db.Query("SELECT QType,Name,Score FROM PaperSections WHERE PaperId=@p0 ORDER BY Seq,Id", paperId);
+            if (secRows.Count == 0)
+            {
+                secRows = Db.Query(@"SELECT QType,MAX(COALESCE(SectionName,'')) Name,MIN(Seq) Seq,0 Score
+                    FROM Snapshots WHERE SessionId=@p0 GROUP BY QType ORDER BY MIN(Seq)", id);
+            }
+            var sections = new List<GradeSectionInfo>();
+            foreach (var r in secRows)
+            {
+                string qt = Db.Val<string>(r, "QType");
+                string name = Db.Val<string>(r, "Name");
+                if (string.IsNullOrEmpty(name)) name = Db.QTypeName(qt);
+                decimal max = r["Score"] == null ? 0 : Convert.ToDecimal(r["Score"]);
+                sections.Add(new GradeSectionInfo { QType = qt, Name = name, MaxScore = max });
+            }
+
+            var rows = Db.Query(@"SELECT ss.StudentId,st.Code,st.Name,st.Major,COALESCE(cl.Name,st.ClassName) ClassName,
+                    ss.Submitted,ss.Absent,ss.TotalScore
                 FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId LEFT JOIN Classes cl ON cl.Id=st.ClassId
                 WHERE ss.SessionId=@p0 ORDER BY st.Code", id);
-            var sb = new StringBuilder();
-            sb.AppendLine("学号,姓名,专业,班级,状态,总分");
+
+            var sectionScoreRows = Db.Query(@"SELECT sc.StudentId,sn.QType,SUM(sc.Score) SecScore
+                FROM Scores sc JOIN Snapshots sn ON sn.SessionId=sc.SessionId AND sn.QuestionId=sc.QuestionId
+                WHERE sc.SessionId=@p0 GROUP BY sc.StudentId,sn.QType", id);
+            var scoreMap = new Dictionary<int, Dictionary<string, decimal>>();
+            foreach (var r in sectionScoreRows)
+            {
+                int sid = Db.Val<int>(r, "StudentId");
+                string qt = Db.Val<string>(r, "QType");
+                decimal score = r["SecScore"] == null ? 0 : Convert.ToDecimal(r["SecScore"]);
+                Dictionary<string, decimal> byType;
+                if (!scoreMap.TryGetValue(sid, out byType))
+                {
+                    byType = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+                    scoreMap[sid] = byType;
+                }
+                byType[qt] = score;
+            }
+
+            var gradeRows = new List<GradeStudentRow>();
             foreach (var r in rows)
             {
-                sb.AppendLine(string.Join(",", Csv(Db.Val<string>(r, "Code")), Csv(Db.Val<string>(r, "Name")),
-                    Csv(Db.Val<string>(r, "Major")),
-                    Csv(Db.Val<string>(r, "ClassName")),
-                    Db.Val<bool>(r, "Submitted") ? "已交卷" : "未交卷",
-                    r["TotalScore"] == null ? "" : Scorer.Round1(Convert.ToDecimal(r["TotalScore"])).ToString("0.#")));
+                int sid = Db.Val<int>(r, "StudentId");
+                bool absent = Db.Val<bool>(r, "Absent");
+                bool submitted = Db.Val<bool>(r, "Submitted");
+                var row = new GradeStudentRow
+                {
+                    Code = Db.Val<string>(r, "Code"),
+                    Name = Db.Val<string>(r, "Name"),
+                    Major = Db.Val<string>(r, "Major"),
+                    ClassName = Db.Val<string>(r, "ClassName"),
+                    ExamName = sessionName,
+                    Status = absent ? "缺考" : (submitted ? "已交卷" : "未交卷"),
+                    TotalScore = r["TotalScore"] == null ? (decimal?)null : Scorer.Round1(Convert.ToDecimal(r["TotalScore"]))
+                };
+                Dictionary<string, decimal> byType;
+                if (scoreMap.TryGetValue(sid, out byType))
+                {
+                    foreach (var sec in sections)
+                    {
+                        decimal score;
+                        if (byType.TryGetValue(sec.QType, out score))
+                            row.SectionScores[sec.QType] = Scorer.Round1(score);
+                    }
+                }
+                gradeRows.Add(row);
             }
-            var bytes = Encoding.UTF8.GetBytes("\uFEFF" + sb.ToString());
-            var fn = (session.Count > 0 ? Db.Val<string>(session[0], "Name") : "成绩") + "_成绩.csv";
+
+            var bytes = GradeExportExcel.Build("成绩", sections, gradeRows);
+            var fn = (string.IsNullOrEmpty(sessionName) ? "成绩" : sessionName) + "_成绩.xlsx";
             ctx.Response.StatusCode = 200;
-            ctx.Response.ContentType = "text/csv; charset=utf-8";
-            ctx.Response.AddHeader("Content-Disposition", "attachment; filename*=UTF-8''" + Uri.EscapeDataString(fn));
+            ctx.Response.ContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            ctx.Response.AddHeader("Content-Disposition", "attachment; filename=\"grades.xlsx\"; filename*=UTF-8''" + Uri.EscapeDataString(fn));
+            ctx.Response.AddHeader("Cache-Control", "no-store, no-cache, must-revalidate");
             ctx.Response.ContentLength64 = bytes.Length;
             ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
             ctx.Response.Close();
-        }
-
-        private static string Csv(string s)
-        {
-            s = s ?? "";
-            if (s.Contains(",") || s.Contains("\"") || s.Contains("\n")) return "\"" + s.Replace("\"", "\"\"") + "\"";
-            return s;
         }
     }
 }
