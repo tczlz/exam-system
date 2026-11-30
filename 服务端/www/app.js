@@ -107,6 +107,13 @@ function fmtScore(v) {
   const r = roundScore1(n);
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
 }
+function fmtScore2(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  const r = Math.round((n + 1e-9) * 100) / 100;
+  if (Number.isInteger(r)) return String(r);
+  return r.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+}
 
 /* ---------- 基础 ---------- */
 function toast(msg, ms = 2200) {
@@ -1650,12 +1657,12 @@ async function startCompose() {
       await editPaper(EXAM.paperId);
       return;
     }
-    PC_ROWS = [{ type: 'single', name: QTYPE_NAMES.single, score: '' }];
+    PC_ROWS = [{ type: 'single', count: '', score: '' }];
     showModal('组卷', `
       <div class="form-grid">
         <div class="field"><label>试卷名称</label><input id="pc-name" value="期末考试卷"></div>
       </div>
-      <div class="hint" style="margin:10px 0 2px">先设置大题。题量不在这里填，进入大题后按从题库选中的题目数量统计。</div>
+      <div class="hint" style="margin:10px 0 2px">先设置题型、大题总分和小题数量；进入大题选题后，小题数量会按已选题目数自动更新。</div>
       <div id="pc-rows"></div>
       <div class="btn-row">
         <button class="btn mini" onclick="addComposeSection()">添加题型</button>
@@ -1672,8 +1679,8 @@ async function startCompose() {
 function readComposeRows() {
   PC_ROWS = Array.from(document.querySelectorAll('#pc-rows .pc-row')).map(row => ({
     type: row.querySelector('.pc-type')?.value || '',
-    name: (row.querySelector('.pc-title')?.value || '').trim(),
-    score: row.querySelector('.pc-score')?.value || ''
+    score: row.querySelector('.pc-score')?.value || '',
+    count: row.querySelector('.pc-count')?.value || ''
   }));
 }
 
@@ -1688,8 +1695,8 @@ function renderComposeRows() {
     return `<div class="pc-row" data-index="${i}" ondrop="pcDrop(event,${i})" ondragover="pcDragOver(event)" ondragleave="pcDragLeave(event)">
       <span class="pc-drag" draggable="true" ondragstart="pcDragStart(event,${i})" ondragend="pcDragEnd(event)" title="拖拽调整大题顺序">⋮⋮</span>
       <select class="pc-type" data-index="${i}" data-last="${esc(QTYPE_NAMES[r.type] || r.type)}" onchange="pcTypeChanged(this)">${opts}</select>
-      <input class="pc-title" value="${esc(r.name)}" placeholder="大题名称">
       <input class="pc-score" type="number" min="0.01" step="0.01" value="${esc(r.score)}" placeholder="大题总分">
+      <input class="pc-count" type="number" min="1" max="999" step="1" value="${esc(r.count || '')}" placeholder="小题数量" title="小题数量">
       <button class="btn mini danger" onclick="removeComposeSection(${i})">删</button>
     </div>`;
   }).join('') || '<div class="empty">还没有大题，请添加题型</div>';
@@ -1697,12 +1704,10 @@ function renderComposeRows() {
 
 function pcTypeChanged(el) {
   const idx = Number(el.dataset.index);
-  const old = el.dataset.last || '';
   const newType = el.value;
   readComposeRows();
   const row = PC_ROWS[idx];
   if (!row) return;
-  if (!row.name || row.name === old) row.name = QTYPE_NAMES[newType] || newType;
   row.type = newType;
   renderComposeRows();
 }
@@ -1751,7 +1756,7 @@ function addComposeSection() {
   const used = new Set(PC_ROWS.map(r => r.type));
   const type = QTYPE_ORDER.find(t => !used.has(t));
   if (!type) { toast('所有题型都已添加'); return; }
-  PC_ROWS.push({ type, name: QTYPE_NAMES[type] || type, score: '' });
+  PC_ROWS.push({ type, count: '', score: '' });
   renderComposeRows();
 }
 
@@ -1770,11 +1775,13 @@ async function submitCompose() {
   const sections = [];
   for (const r of PC_ROWS) {
     const score = Number(r.score);
+    const count = Number(r.count);
     if (!r.type) { toast('请选择题型'); return; }
     if (used.has(r.type)) { toast('同一题型只能设置一个大题'); return; }
     used.add(r.type);
     if (!Number.isFinite(score) || score <= 0) { toast('大题总分必须大于 0'); return; }
-    sections.push({ type: r.type, name: r.name || QTYPE_NAMES[r.type], score });
+    if (!Number.isInteger(count) || count <= 0 || count > 999) { toast('小题数量需为 1~999'); return; }
+    sections.push({ type: r.type, name: QTYPE_NAMES[r.type], score, count });
   }
   try {
     const d = await api('/api/paper/create', { name, sections });
@@ -1909,6 +1916,42 @@ function peScore(v) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
 }
 
+function peSectionLabel(s, scoreOverride, countOverride) {
+  const typeName = QTYPE_NAMES[s.QType] || s.QType || s.Name || '大题';
+  const total = scoreOverride === undefined ? peScore(s.Score) : peScore(scoreOverride);
+  const configuredCount = countOverride === undefined
+    ? (Number(s.ItemCount) || Number(s.count) || 0)
+    : Number(countOverride);
+  const items = s.items || [];
+  // 已经选题后以实际题数为准，未选题时使用大题设置里的小题数量。
+  const count = items.length > 0 ? items.length : configuredCount;
+  let uniform = true;
+  let each = count > 0 ? total / count : 0;
+  if (items.length > 0) {
+    const scores = items.map(it => peScore(it.Score));
+    each = scores[0];
+    uniform = Math.max(...scores) - Math.min(...scores) <= 0.011;
+  }
+  let desc = `共${fmtScore2(total)}分`;
+  if (count > 0) {
+    desc = uniform
+      ? `共有${count}道小题每题${fmtScore2(each)}分，共${fmtScore2(total)}分`
+      : `共有${count}道小题，共${fmtScore2(total)}分`;
+  }
+  return `${typeName}  ${desc}`;
+}
+
+function updatePaperSectionLabel(sectionId) {
+  const s = (PE_DETAIL && PE_DETAIL.sections || []).find(x => Number(x.Id) === Number(sectionId));
+  const labelEl = document.querySelector(`.pe-sec-name[data-id="${sectionId}"]`);
+  if (!s || !labelEl) return;
+  const scoreEl = document.querySelector(`.pe-sec-score[data-id="${sectionId}"]`);
+  const countEl = document.querySelector(`.pe-sec-count[data-id="${sectionId}"]`);
+  labelEl.value = peSectionLabel(s, scoreEl ? scoreEl.value : undefined, countEl ? countEl.value : undefined);
+  const score = scoreEl ? peScore(scoreEl.value) : peScore(s.Score);
+  labelEl.classList.toggle('pe-bad', Math.abs(peScore(s.actual) - score) >= 0.01);
+}
+
 function renderPaperEditor() {
   const body = $('#pe-body');
   if (!body || !PE_DETAIL) return;
@@ -1928,12 +1971,14 @@ function renderPaperEditor() {
       <div class="pe-head">
         <span class="pe-drag" draggable="true" ondragstart="peSecDragStart(event,${s.Id})" ondragend="peSecDragEnd(event)" title="拖拽调整大题顺序">⋮⋮</span>
         <span class="pe-seq">${si + 1}</span>
-        <input class="pe-sec-name" data-id="${s.Id}" value="${esc(s.Name)}">
+        <input class="pe-sec-name ${diff ? 'pe-bad' : ''}" data-id="${s.Id}" value="${esc(peSectionLabel(s))}" readonly title="答题题型与小题设置">
         <label class="pe-score-label">总分
-          <input class="pe-sec-score" data-id="${s.Id}" type="number" min="0.01" step="0.01" value="${score}">
+          <input class="pe-sec-score" data-id="${s.Id}" type="number" min="0.01" step="0.01" value="${score}" oninput="updatePaperSectionLabel(${s.Id})">
+        </label>
+        <label class="pe-score-label">小题数量
+          <input class="pe-sec-count" data-id="${s.Id}" type="number" min="1" max="999" step="1" value="${Number(s.ItemCount) || Number(s.count) || 1}" oninput="updatePaperSectionLabel(${s.Id})">
         </label>
         <button class="btn mini" onclick="savePaperSectionMeta(${s.Id})">保存</button>
-        <span class="hint ${diff ? 'pe-bad' : ''}">${s.count || 0} 题 · 实际 ${actual} 分${diff ? `（差 ${(actual - score).toFixed(2)}）` : ''}</span>
         <span class="pe-ops">
           <button class="btn mini primary" onclick="openPaperSection(${s.Id})">编辑题目</button>
           <button class="btn mini" onclick="movePaperSection(${s.Id},-1)" ${si === 0 ? 'disabled' : ''}>↑</button>
@@ -1964,19 +2009,14 @@ function showAddSection() {
     .map(t => `<option value="${esc(t)}">${esc(QTYPE_NAMES[t] || t)}</option>`).join('');
   if (!opts) { toast('所有题型都已是大题'); return; }
   $('#pe-add-section').innerHTML = `<div class="pe-add-box">
-    <select id="pe-new-type" onchange="peNewTypeChanged()">${opts}</select>
-    <input id="pe-new-name" placeholder="大题名称">
+    <select id="pe-new-type">${opts}</select>
     <input id="pe-new-score" type="number" min="0.01" step="0.01" placeholder="大题总分">
+    <label class="pe-score-label">小题数量
+      <input id="pe-new-count" type="number" min="1" max="999" step="1" value="1">
+    </label>
     <button class="btn mini primary" onclick="createPaperSection()">添加</button>
     <button class="btn mini" onclick="closeAddSection()">取消</button>
   </div>`;
-  peNewTypeChanged();
-}
-
-function peNewTypeChanged() {
-  const t = $('#pe-new-type')?.value;
-  const input = $('#pe-new-name');
-  if (input && !input.value.trim() && t) input.value = QTYPE_NAMES[t] || t;
 }
 
 function closeAddSection() {
@@ -1986,12 +2026,14 @@ function closeAddSection() {
 
 async function createPaperSection() {
   const type = $('#pe-new-type')?.value;
-  const name = ($('#pe-new-name')?.value || '').trim();
+  const name = QTYPE_NAMES[type] || type;
   const score = peScore($('#pe-new-score')?.value);
+  const count = Number($('#pe-new-count')?.value);
   if (!type) { toast('请选择题型'); return; }
   if (score <= 0) { toast('大题总分必须大于 0'); return; }
+  if (!Number.isInteger(count) || count <= 0 || count > 999) { toast('小题数量需为 1~999'); return; }
   try {
-    await api('/api/paper/section/create', { paperId: PE_PAPER, type, name, score });
+    await api('/api/paper/section/create', { paperId: PE_PAPER, type, name, score, count });
     toast('大题已添加');
     closeAddSection();
     await refreshPaperEditor();
@@ -1999,12 +2041,15 @@ async function createPaperSection() {
 }
 
 async function savePaperSectionMeta(sectionId) {
-  const name = (document.querySelector(`.pe-sec-name[data-id="${sectionId}"]`)?.value || '').trim();
+  const s = (PE_DETAIL.sections || []).find(x => Number(x.Id) === Number(sectionId));
+  if (!s) return;
+  const name = QTYPE_NAMES[s.QType] || s.QType;
   const score = peScore(document.querySelector(`.pe-sec-score[data-id="${sectionId}"]`)?.value);
-  if (!name) { toast('大题名称不能为空'); return; }
+  const count = Number(document.querySelector(`.pe-sec-count[data-id="${sectionId}"]`)?.value);
   if (score <= 0) { toast('大题总分必须大于 0'); return; }
+  if (!Number.isInteger(count) || count <= 0 || count > 999) { toast('小题数量需为 1~999'); return; }
   try {
-    await api('/api/paper/section/meta', { paperId: PE_PAPER, sectionId, name, score });
+    await api('/api/paper/section/meta', { paperId: PE_PAPER, sectionId, name, score, count });
     toast('大题已保存');
     await refreshPaperEditor();
   } catch (e) { toast(e.message, 3500); }
@@ -2030,12 +2075,15 @@ async function movePaperSection(sectionId, dir) {
 
 function capturePaperSectionMeta() {
   for (const s of (PE_DETAIL.sections || [])) {
-    const nameEl = document.querySelector(`.pe-sec-name[data-id="${s.Id}"]`);
     const scoreEl = document.querySelector(`.pe-sec-score[data-id="${s.Id}"]`);
-    if (nameEl && nameEl.value.trim()) s.Name = nameEl.value.trim();
+    const countEl = document.querySelector(`.pe-sec-count[data-id="${s.Id}"]`);
     if (scoreEl) {
       const sc = peScore(scoreEl.value);
       if (sc > 0) s.Score = sc;
+    }
+    if (countEl) {
+      const cnt = Number(countEl.value);
+      if (Number.isInteger(cnt) && cnt > 0) s.ItemCount = cnt;
     }
   }
 }
@@ -2118,7 +2166,7 @@ function renderPaperSection() {
   PE_VIEW = 'section';
   PE_SECTION = s.Id;
   const mt = $('#modal-title');
-  if (mt) mt.textContent = '试卷结构 · ' + (s.Name || '大题');
+  if (mt) mt.textContent = '试卷结构 · ' + (QTYPE_NAMES[s.QType] || s.Name || '大题');
   const items = s.items || [];
   const actual = items.reduce((n, it) => n + peScore(it.Score), 0);
   const diff = Math.abs(actual - peScore(s.Score)) >= 0.01;
@@ -2126,7 +2174,7 @@ function renderPaperSection() {
   body.innerHTML = `
     <div class="pe-subhead">
       <button class="btn mini" onclick="backToPaperStructure()">← 返回试卷结构</button>
-      <b>${esc(s.Name)}</b>
+      <b>${esc(QTYPE_NAMES[s.QType] || s.Name)}</b>
       <span class="hint ${diff ? 'pe-bad' : ''}">总分 ${peScore(s.Score)} 分 · ${items.length} 题 · 实际 ${actual} 分${diff ? `（差 ${(actual - peScore(s.Score)).toFixed(2)}）` : ''}</span>
     </div>
     <div class="pe-toolbar">
@@ -2341,17 +2389,20 @@ async function finishPaperEdit(publish) {
         PE_DETAIL.paper.Name = name;
       }
       for (const s of (PE_DETAIL.sections || [])) {
-        const nameEl = document.querySelector(`.pe-sec-name[data-id="${s.Id}"]`);
         const scoreEl = document.querySelector(`.pe-sec-score[data-id="${s.Id}"]`);
-        if (!nameEl || !scoreEl) continue;
-        const secName = nameEl.value.trim();
+        const countEl = document.querySelector(`.pe-sec-count[data-id="${s.Id}"]`);
+        if (!scoreEl || !countEl) continue;
+        const secName = QTYPE_NAMES[s.QType] || s.QType;
         const secScore = peScore(scoreEl.value);
-        if (!secName) { toast(`“${s.Name}”的大题名称不能为空`); return; }
-        if (secScore <= 0) { toast(`“${s.Name}”的大题总分必须大于 0`); return; }
-        if (secName !== s.Name || secScore !== peScore(s.Score)) {
-          await api('/api/paper/section/meta', { paperId: PE_PAPER, sectionId: s.Id, name: secName, score: secScore });
+        const secCount = Number(countEl.value);
+        if (secScore <= 0) { toast(`“${secName}”的大题总分必须大于 0`); return; }
+        if (!Number.isInteger(secCount) || secCount <= 0 || secCount > 999) { toast(`“${secName}”的小题数量需为 1~999`); return; }
+        const oldCount = Number(s.ItemCount) || Number(s.count) || 0;
+        if (secName !== s.Name || secScore !== peScore(s.Score) || secCount !== oldCount) {
+          await api('/api/paper/section/meta', { paperId: PE_PAPER, sectionId: s.Id, name: secName, score: secScore, count: secCount });
           s.Name = secName;
           s.Score = secScore;
+          s.ItemCount = secCount;
         }
       }
       await refreshPaperEditor();

@@ -25,6 +25,10 @@ namespace ExamSystem.Server
             using (var c = OpenBak()) CreateSchema(c);
             try { using (var c = OpenMain()) MigrateFolders(c); }
             catch (Exception ex) { Log("题库目录迁移失败: " + ex.Message); }
+            try { using (var c = OpenMain()) MigratePaperSectionCount(c); }
+            catch (Exception ex) { Log("试卷大题小题数量迁移失败: " + ex.Message); }
+            try { using (var c = OpenBak()) MigratePaperSectionCount(c); }
+            catch (Exception ex) { Log("备份库小题数量迁移失败: " + ex.Message); }
             try { using (var c = OpenMain()) MigratePaperTypes(c); }
             catch (Exception ex) { Log("题型与试卷结构迁移失败: " + ex.Message); }
             try { using (var c = OpenMain()) MigrateSessionPause(c); }
@@ -87,6 +91,19 @@ namespace ExamSystem.Server
                 JOIN PaperSections ps ON ps.PaperId=se.PaperId AND ps.QType=Snapshots.QType
                 WHERE se.Id=Snapshots.SessionId AND ps.Name IS NOT NULL LIMIT 1)
                 WHERE SectionName IS NULL");
+        }
+
+        /// <summary>试卷大题计划小题数量字段（旧库升级）</summary>
+        private static void MigratePaperSectionCount(SQLiteConnection c)
+        {
+            var cols = new HashSet<string>();
+            foreach (var r in Query(c, "PRAGMA table_info(PaperSections)"))
+                cols.Add(Val<string>(r, "name"));
+            if (!cols.Contains("ItemCount"))
+                Exec(c, "ALTER TABLE PaperSections ADD COLUMN ItemCount INTEGER NOT NULL DEFAULT 0");
+            Exec(c, @"UPDATE PaperSections SET ItemCount=(
+                SELECT COUNT(1) FROM PaperItems pi WHERE pi.PaperId=PaperSections.PaperId AND pi.QType=PaperSections.QType)
+                WHERE ItemCount<=0");
         }
 
         /// <summary>考试暂停/延时字段（旧库升级）</summary>
@@ -167,7 +184,7 @@ namespace ExamSystem.Server
                 foreach (var e in existing) if (string.Equals(Val<string>(e, "QType"), qt, StringComparison.OrdinalIgnoreCase)) { found = true; break; }
                 if (found) continue;
                 seq++;
-                Exec(c, "INSERT INTO PaperSections(PaperId,QType,Name,Seq,Score) VALUES(@p0,@p1,@p2,@p3,COALESCE((SELECT SUM(Score) FROM PaperItems WHERE PaperId=@p0 AND QType=@p1),0))",
+                Exec(c, "INSERT INTO PaperSections(PaperId,QType,Name,Seq,Score,ItemCount) VALUES(@p0,@p1,@p2,@p3,COALESCE((SELECT SUM(Score) FROM PaperItems WHERE PaperId=@p0 AND QType=@p1),0),COALESCE((SELECT COUNT(1) FROM PaperItems WHERE PaperId=@p0 AND QType=@p1),0))",
                     paperId, qt, QTypeName(qt), seq);
             }
         }
@@ -194,7 +211,7 @@ namespace ExamSystem.Server
             "CREATE TABLE IF NOT EXISTS Folders(Id INTEGER PRIMARY KEY AUTOINCREMENT, ParentId INTEGER NULL, Name TEXT NOT NULL, Status TEXT NOT NULL DEFAULT 'active', CreatedAt TEXT DEFAULT (datetime('now','localtime')), DeletedAt TEXT NULL)",
             "CREATE TABLE IF NOT EXISTS Papers(Id INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT NOT NULL, TotalScore NUMERIC NOT NULL, Status TEXT NOT NULL DEFAULT 'draft', Spec TEXT NULL, PublishedAt TEXT NULL, CreatedAt TEXT DEFAULT (datetime('now','localtime')), Reviewer TEXT NULL)",
             "CREATE TABLE IF NOT EXISTS PaperItems(Id INTEGER PRIMARY KEY AUTOINCREMENT, PaperId INTEGER NOT NULL, QuestionId INTEGER NOT NULL, QType TEXT NOT NULL, Seq INTEGER NOT NULL, Score NUMERIC NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS PaperSections(Id INTEGER PRIMARY KEY AUTOINCREMENT, PaperId INTEGER NOT NULL, QType TEXT NOT NULL, Name TEXT NOT NULL, Seq INTEGER NOT NULL, Score NUMERIC NOT NULL DEFAULT 0, CreatedAt TEXT DEFAULT (datetime('now','localtime')))",
+            "CREATE TABLE IF NOT EXISTS PaperSections(Id INTEGER PRIMARY KEY AUTOINCREMENT, PaperId INTEGER NOT NULL, QType TEXT NOT NULL, Name TEXT NOT NULL, Seq INTEGER NOT NULL, Score NUMERIC NOT NULL DEFAULT 0, ItemCount INTEGER NOT NULL DEFAULT 0, CreatedAt TEXT DEFAULT (datetime('now','localtime')))",
             "CREATE TABLE IF NOT EXISTS Sessions(Id INTEGER PRIMARY KEY AUTOINCREMENT, PaperId INTEGER NOT NULL, Name TEXT NOT NULL, Mode TEXT NOT NULL, StartAt TEXT NULL, EndAt TEXT NULL, DurationMin INTEGER NULL, Status TEXT NOT NULL DEFAULT 'prep', Code TEXT NULL, ClearStatus TEXT NULL, CreatedAt TEXT DEFAULT (datetime('now','localtime')), ShuffleSmall INTEGER NOT NULL DEFAULT 0, ShuffleOptions INTEGER NOT NULL DEFAULT 1, ReviewerText TEXT NULL, ReviewerMediaId INTEGER NULL, PausedAt TEXT NULL, PausedRemainingSec INTEGER NULL, ExtraMinutes INTEGER NOT NULL DEFAULT 0, AutoGradeObjective INTEGER NOT NULL DEFAULT 1, MultiPartialScore INTEGER NOT NULL DEFAULT 0, ExamArchiveAt TEXT NULL, ExamArchiveDir TEXT NULL, ReviewArchiveAt TEXT NULL, ReviewArchiveDir TEXT NULL, ArchiveRun TEXT NULL)",
             "CREATE TABLE IF NOT EXISTS Students(Id INTEGER PRIMARY KEY AUTOINCREMENT, Code TEXT NOT NULL UNIQUE, Name TEXT NOT NULL, ClassName TEXT NULL, Pwd TEXT NOT NULL DEFAULT '123456', Major TEXT NULL, ClassId INTEGER NULL, Status TEXT NOT NULL DEFAULT 'active', DeletedAt TEXT NULL)",
             "CREATE TABLE IF NOT EXISTS Classes(Id INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT NOT NULL, Note TEXT NULL, Status TEXT NOT NULL DEFAULT 'active', CreatedAt TEXT DEFAULT (datetime('now','localtime')), ArchivedAt TEXT NULL)",

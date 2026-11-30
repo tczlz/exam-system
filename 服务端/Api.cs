@@ -545,15 +545,15 @@ namespace ExamSystem.Server
                 if (Array.IndexOf(ValidTypes, type) < 0) { Fail(ctx, "题型不正确: " + type); return; }
                 if (typeSet.Contains(type)) { Fail(ctx, "同一题型只能设置一个大题"); return; }
                 typeSet.Add(type);
-                var secName = Conv.Get<string>(it, "name", "").Trim();
-                if (secName.Length == 0) secName = DefaultDisplay(type);
-                if (secName.Length > 50) { Fail(ctx, "大题名称不能超过 50 个字符"); return; }
+                var secName = DefaultDisplay(type);
                 decimal score = Conv.Get<decimal>(it, "score", 0m);
                 if (score <= 0 || score > 999) { Fail(ctx, "大题总分需大于 0 且不超过 999"); return; }
+                int itemCount = Conv.Get<int>(it, "count", 0);
+                if (itemCount <= 0 || itemCount > 999) { Fail(ctx, "小题数量需为 1~999"); return; }
                 total += score;
                 clean.Add(new Dictionary<string, object>
                 {
-                    { "type", type }, { "name", secName }, { "score", score }
+                    { "type", type }, { "name", secName }, { "score", score }, { "count", itemCount }
                 });
             }
 
@@ -573,8 +573,8 @@ namespace ExamSystem.Server
                     foreach (var it in clean)
                     {
                         seq++;
-                        Db.Exec(c, tx, "INSERT INTO PaperSections(PaperId,QType,Name,Seq,Score) VALUES(@p0,@p1,@p2,@p3,@p4)",
-                            paperId, Convert.ToString(it["type"]), Convert.ToString(it["name"]), seq, Convert.ToDecimal(it["score"]));
+                        Db.Exec(c, tx, "INSERT INTO PaperSections(PaperId,QType,Name,Seq,Score,ItemCount) VALUES(@p0,@p1,@p2,@p3,@p4,@p5)",
+                            paperId, Convert.ToString(it["type"]), Convert.ToString(it["name"]), seq, Convert.ToDecimal(it["score"]), Convert.ToInt32(it["count"]));
                     }
                     tx.Commit();
                 }
@@ -628,13 +628,15 @@ namespace ExamSystem.Server
                         seenSections.Add(st);
                         sectionSeq++;
                         decimal sectionScore = 0m;
+                        int sectionCount = 0;
                         foreach (var si in spec)
                         {
                             if (Convert.ToString(si["type"]) != st) continue;
                             sectionScore += Convert.ToInt32(si["count"]) * Convert.ToDecimal(si["score"]);
+                            sectionCount += Convert.ToInt32(si["count"]);
                         }
-                        Db.Exec(c, tx, "INSERT INTO PaperSections(PaperId,QType,Name,Seq,Score) VALUES(@p0,@p1,@p2,@p3,@p4)",
-                            paperId, st, DefaultDisplay(st), sectionSeq, sectionScore);
+                        Db.Exec(c, tx, "INSERT INTO PaperSections(PaperId,QType,Name,Seq,Score,ItemCount) VALUES(@p0,@p1,@p2,@p3,@p4,@p5)",
+                            paperId, st, DefaultDisplay(st), sectionSeq, sectionScore, sectionCount);
                     }
 
                     int seq = 0;
@@ -765,7 +767,7 @@ namespace ExamSystem.Server
                 it["answer"] = Conv.Obj(Db.Val<string>(it, "AnswerJson"));
                 it.Remove("OptionsJson"); it.Remove("AnswerJson");
             }
-            var sections = Db.Query("SELECT Id,QType,Name,Seq,Score FROM PaperSections WHERE PaperId=@p0 ORDER BY Seq,Id", id);
+            var sections = Db.Query("SELECT Id,QType,Name,Seq,Score,ItemCount FROM PaperSections WHERE PaperId=@p0 ORDER BY Seq,Id", id);
             var secStats = Db.Query("SELECT QType,COUNT(1) cnt,ISNULL(SUM(Score),0) actual FROM PaperItems WHERE PaperId=@p0 GROUP BY QType", id);
             var itemsByType = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.OrdinalIgnoreCase);
             foreach (var it in items)
@@ -819,24 +821,26 @@ namespace ExamSystem.Server
             var b = Body(ctx);
             int paperId = Conv.Get<int>(b, "paperId", 0);
             int sectionId = Conv.Get<int>(b, "sectionId", 0);
-            var name = Conv.Get<string>(b, "name", "").Trim();
             decimal score = Conv.Get<decimal>(b, "score", 0m);
-            if (name.Length == 0 || name.Length > 50) { Fail(ctx, "大题名称需为 1~50 个字符"); return; }
+            int itemCount = Conv.Get<int>(b, "count", 0);
             if (score <= 0 || score > 999) { Fail(ctx, "大题总分需大于 0 且不超过 999"); return; }
+            if (itemCount <= 0 || itemCount > 999) { Fail(ctx, "小题数量需为 1~999"); return; }
+            string secName = "";
             using (var c = Db.OpenMain())
             using (var tx = c.BeginTransaction())
             {
                 try
                 {
-                    var n = Db.Query(c, tx, "SELECT COUNT(1) n FROM PaperSections WHERE Id=@p0 AND PaperId=@p1", sectionId, paperId);
-                    if (Convert.ToInt32(n[0]["n"]) == 0) { Fail(ctx, "试卷大题不存在"); return; }
-                    Db.Exec(c, tx, "UPDATE PaperSections SET Name=@p0,Score=@p1 WHERE Id=@p2", name, score, sectionId);
+                    var sec = Db.Query(c, tx, "SELECT QType FROM PaperSections WHERE Id=@p0 AND PaperId=@p1", sectionId, paperId);
+                    if (sec.Count == 0) { Fail(ctx, "试卷大题不存在"); return; }
+                    secName = DefaultDisplay(Db.Val<string>(sec[0], "QType"));
+                    Db.Exec(c, tx, "UPDATE PaperSections SET Name=@p0,Score=@p1,ItemCount=@p2 WHERE Id=@p3", secName, score, itemCount, sectionId);
                     SyncPaperTotal(c, tx, paperId);
                     tx.Commit();
                 }
                 catch (Exception ex) { tx.Rollback(); Fail(ctx, ex.Message); return; }
             }
-            Ok(ctx, new Dictionary<string, object> { { "name", name }, { "score", score } });
+            Ok(ctx, new Dictionary<string, object> { { "name", secName }, { "score", score }, { "count", itemCount } });
         }
 
         /// <summary>新增大题；题型在试卷内唯一</summary>
@@ -845,12 +849,13 @@ namespace ExamSystem.Server
             var b = Body(ctx);
             int paperId = Conv.Get<int>(b, "paperId", 0);
             var type = Conv.Get<string>(b, "type", "").Trim();
-            var name = Conv.Get<string>(b, "name", "").Trim();
+            var name = DefaultDisplay(type);
             decimal score = Conv.Get<decimal>(b, "score", 0m);
+            int itemCount = Conv.Get<int>(b, "count", 0);
             if (Array.IndexOf(ValidTypes, type) < 0) { Fail(ctx, "题型不正确"); return; }
-            if (name.Length == 0) name = DefaultDisplay(type);
             if (name.Length > 50) { Fail(ctx, "大题名称不超过 50 个字符"); return; }
             if (score <= 0 || score > 999) { Fail(ctx, "大题总分需大于 0 且不超过 999"); return; }
+            if (itemCount <= 0 || itemCount > 999) { Fail(ctx, "小题数量需为 1~999"); return; }
             int sectionId;
             using (var c = Db.OpenMain())
             using (var tx = c.BeginTransaction())
@@ -863,7 +868,7 @@ namespace ExamSystem.Server
                     if (Convert.ToInt32(dup[0]["n"]) > 0) { Fail(ctx, "该题型的大题已存在"); return; }
                     var maxSeq = Db.Query(c, tx, "SELECT ISNULL(MAX(Seq),0) s FROM PaperSections WHERE PaperId=@p0", paperId);
                     int seq = Convert.ToInt32(maxSeq[0]["s"]) + 1;
-                    Db.Exec(c, tx, "INSERT INTO PaperSections(PaperId,QType,Name,Seq,Score) VALUES(@p0,@p1,@p2,@p3,@p4)", paperId, type, name, seq, score);
+                    Db.Exec(c, tx, "INSERT INTO PaperSections(PaperId,QType,Name,Seq,Score,ItemCount) VALUES(@p0,@p1,@p2,@p3,@p4,@p5)", paperId, type, name, seq, score, itemCount);
                     sectionId = Convert.ToInt32(Db.Query(c, tx, "SELECT last_insert_rowid() id")[0]["id"]);
                     SyncPaperTotal(c, tx, paperId);
                     tx.Commit();
@@ -965,6 +970,7 @@ namespace ExamSystem.Server
                     if (added == 0) { tx.Rollback(); Fail(ctx, "所选题目均已在试卷中或不可用"); return; }
                     var secs = Db.Query(c, tx, "SELECT Id,QType,Seq FROM PaperSections WHERE PaperId=@p0 ORDER BY Seq,Id", paperId);
                     ResequencePaperItems(c, tx, paperId, secs);
+                    SyncPaperSectionCounts(c, tx, paperId);
                     BalanceSection(c, tx, paperId, qt, Db.Val<decimal>(sec[0], "Score"));
                     tx.Commit();
                 }
@@ -1002,6 +1008,7 @@ namespace ExamSystem.Server
                     {
                         var secs = Db.Query(c, tx, "SELECT Id,QType,Seq FROM PaperSections WHERE PaperId=@p0 ORDER BY Seq,Id", paperId);
                         ResequencePaperItems(c, tx, paperId, secs);
+                        SyncPaperSectionCounts(c, tx, paperId);
                     }
                     tx.Commit();
                 }
@@ -1041,6 +1048,13 @@ namespace ExamSystem.Server
                 assigned += sc;
             }
             return n;
+        }
+
+        private static void SyncPaperSectionCounts(SqlConnection c, SqlTransaction tx, int paperId)
+        {
+            Db.Exec(c, tx, @"UPDATE PaperSections SET ItemCount=(
+                SELECT COUNT(1) FROM PaperItems pi WHERE pi.PaperId=PaperSections.PaperId AND pi.QType=PaperSections.QType)
+                WHERE PaperId=@p0", paperId);
         }
 
         private static void SyncPaperTotal(SqlConnection c, SqlTransaction tx, int paperId)

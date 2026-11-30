@@ -231,14 +231,16 @@ td.wrap{white-space:normal;max-width:420px}
 .pe-title-label input{width:300px;height:32px;border:1px solid var(--line);border-radius:6px;padding:0 8px;font-size:13px}
 .pe-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .pe-toolbar .hint{margin-right:auto}
-.pc-row{display:grid;grid-template-columns:24px 160px 1fr 110px 38px;gap:8px;margin:6px 0;align-items:center;padding:4px 6px;border:1px solid transparent;border-radius:8px}
+.pc-row{display:grid;grid-template-columns:24px 150px 110px 90px 38px;gap:8px;margin:6px 0;align-items:center;padding:4px 6px;border:1px solid transparent;border-radius:8px}
+.pc-row select,.pc-row input{height:30px;border:1px solid var(--line);border-radius:6px;padding:0 8px;font-size:13px;min-width:0}
 .pc-row.drag-over,.pe-section.drag-over{outline:2px dashed var(--primary);outline-offset:-2px;background:#f3f8ff}
 .pc-drag,.pe-drag{cursor:grab;color:#9aa7b8;font-size:13px;line-height:1;user-select:none;text-align:center;flex:none;padding:4px 2px}
 .pc-drag:active,.pe-drag:active{cursor:grabbing}
 .pe-section{border:1px solid var(--line);border-radius:10px;margin-bottom:12px;overflow:hidden;background:#fff}
 .pe-head{display:flex;align-items:center;gap:8px;padding:9px 10px;background:#f7f9fc;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .pe-seq{width:22px;height:22px;border-radius:50%;background:#eaf2ff;color:var(--primary);font-size:12px;display:flex;align-items:center;justify-content:center;flex:none}
-.pe-head .pe-sec-name{flex:1;min-width:150px;height:30px;border:1px solid var(--line);border-radius:6px;padding:0 8px;font-size:13px}
+.pe-head .pe-sec-name{flex:1;min-width:240px;height:30px;border:1px solid var(--line);border-radius:6px;padding:0 8px;font-size:13px;background:#fff;cursor:default}
+.pe-head .pe-sec-name[readonly]{color:#26364a}
 .pe-score-label{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap}
 .pe-score-label input{width:70px;height:28px;border:1px solid var(--line);border-radius:6px;padding:0 6px;font-size:12px}
 .pe-items{padding:4px 10px 8px}
