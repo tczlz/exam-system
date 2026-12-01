@@ -421,3 +421,16 @@ td.wrap{white-space:normal;max-width:420px}
 .net-save{display:flex;align-items:center;justify-content:flex-end;gap:14px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
 .net-check{font-size:13px;color:#475467;display:flex;align-items:center;gap:7px;cursor:pointer}
 .net-check input{margin:0}
+
+/* 异常作弊选项 */
+.cheat-option-toolbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:4px 0 10px}
+.cheat-option-toolbar label{font-size:13px;color:#475467;display:flex;align-items:center;gap:7px}
+.cheat-option-toolbar select{min-width:220px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--text);font:inherit}
+.cheat-option-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px 14px;margin-top:4px}
+.cheat-option-group{grid-column:1/-1;margin-top:8px;padding-bottom:4px;border-bottom:1px solid var(--line);font-size:12px;font-weight:600;color:var(--muted)}
+.cheat-option-item{display:flex;align-items:center;gap:8px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:#fff;cursor:pointer;transition:border-color .15s,background .15s}
+.cheat-option-item:hover{border-color:#c6d8f3}
+.cheat-option-item.is-on{border-color:#b9d3f7;background:#f8fbff}
+.cheat-option-item input{margin:0;flex:none}
+.cheat-option-item span{font-size:13px;line-height:1.4}
+.cheat-option-item em{font-style:normal;font-size:11px;color:var(--muted);margin-left:auto;flex:none}

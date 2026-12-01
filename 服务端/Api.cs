@@ -179,6 +179,7 @@ namespace ExamSystem.Server
                 case "/api/session/student-behaviors": SessionStudentBehaviors(ctx); return;
                 case "/api/session/student-lock": SessionStudentLock(ctx); return;
                 case "/api/session/cheat-monitor": SessionCheatMonitor(ctx); return;
+                case "/api/session/cheat-options": SessionCheatOptionsApi(ctx); return;
                 case "/api/session/alert/ack": SessionAlertAck(ctx); return;
                 case "/api/session/alert/ack-all": SessionAlertAckAll(ctx); return;
                 case "/api/session/notices": SessionNoticesApi(ctx); return;
@@ -1717,6 +1718,74 @@ namespace ExamSystem.Server
                 { "ok", true },
                 { "cheatMonitor", enabled },
                 { "msg", enabled ? "本场作弊监控已开启" : "本场作弊监控已关闭" }
+            });
+        }
+
+        /// <summary>异常/作弊选项列表：按场次保存，监考老师可多选；客户端按选项启停对应监控。</summary>
+        private static void SessionCheatOptionsApi(HttpListenerContext ctx)
+        {
+            int id = Qi(ctx, "sessionId", 0);
+            bool isGet = string.Equals(ctx.Request.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase);
+            Dictionary<string, object> b = null;
+            if (!isGet)
+            {
+                b = Body(ctx);
+                if (id <= 0) id = Conv.Get<int>(b, "sessionId", 0);
+            }
+            if (id <= 0) { Fail(ctx, "缺少考试场次"); return; }
+
+            var rows = Db.Query("SELECT Id,Name,Status,CheatMonitorOptions FROM Sessions WHERE Id=@p0", id);
+            if (rows.Count == 0) { Fail(ctx, "考试不存在"); return; }
+
+            if (!isGet)
+            {
+                var selected = new List<string>();
+                object rawOptions = b != null && b.ContainsKey("options") ? b["options"] : null;
+                foreach (var item in Conv.Items(rawOptions))
+                {
+                    var row = item as Dictionary<string, object>;
+                    var key = row != null ? Conv.Get<string>(row, "key", "") : Convert.ToString(item);
+                    if (!CheatCatalog.IsKnown(key)) { Fail(ctx, "未知的异常作弊选项：" + key); return; }
+                    if (!selected.Contains(key)) selected.Add(key);
+                }
+                if (selected.Count == 0 && (b == null || !b.ContainsKey("options")))
+                {
+                    Fail(ctx, "缺少异常作弊选项");
+                    return;
+                }
+                var csv = CheatCatalog.CsvFromKeys(selected);
+                Db.ExecBoth("UPDATE Sessions SET CheatMonitorOptions=@p0 WHERE Id=@p1", csv, id);
+                Db.Log("异常作弊选项 场次" + id + " 已选 " + selected.Count + " 项");
+                Ok(ctx, new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "sessionId", id },
+                    { "selected", selected.ToArray() },
+                    { "msg", selected.Count == 0 ? "已保存：本场不监控任何异常/作弊项" : "已保存，共 " + selected.Count + " 项" }
+                });
+                return;
+            }
+
+            var current = Db.Val<string>(rows[0], "CheatMonitorOptions");
+            var keys = CheatCatalog.KeysFromCsv(current);
+            var items = new List<Dictionary<string, object>>();
+            foreach (var it in CheatCatalog.AllItems)
+            {
+                items.Add(new Dictionary<string, object>
+                {
+                    { "key", it.Key },
+                    { "label", it.Label },
+                    { "group", it.Group }
+                });
+            }
+            Ok(ctx, new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "sessionId", id },
+                { "sessionName", Db.Val<string>(rows[0], "Name") },
+                { "status", Db.Val<string>(rows[0], "Status") },
+                { "items", items },
+                { "selected", keys }
             });
         }
 

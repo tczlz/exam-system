@@ -39,6 +39,7 @@ namespace ExamSystem.Client
         private int _remaining = -1;
         private bool _loaded, _submitted, _loadingUi, _saving, _offline, _paused, _locked, _capturing, _exitReported, _scanning, _monitorEnabled = true;
         private HashSet<string> _knownUsb = new HashSet<string>();
+        private HashSet<string> _cheatOptions = CheatCatalog.AllSet();
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
@@ -56,6 +57,7 @@ namespace ExamSystem.Client
             _api = api;
             _state = state;
             _monitorEnabled = ClientApi.B(state, "cheatMonitor", true);
+            _cheatOptions = OptionsFromState(state);
 
             TxtSession.Text = api.SessionName;
             TxtStudent.Text = api.StudentName + "　" + api.StudentCode;
@@ -951,6 +953,7 @@ namespace ExamSystem.Client
             if (!_monitorEnabled || !_loaded || _submitted || _locked || _capturing) return;
             var type = DetectForegroundAnomaly();
             if (type == null) return;
+            if (!CheatCatalog.IsEnabled(_cheatOptions, type)) return;
             var detail = type + " " + DateTime.Now.ToString("HH:mm:ss");
             StartViolationCapture(type, detail);
         }
@@ -980,6 +983,9 @@ namespace ExamSystem.Client
                     || name.Contains("pdf"))
                     return "打开PDF文档";
 
+                if (ActivityMonitor.IsAiProcess(name))
+                    return "运行人工智能客户端";
+
                 if (name == "notepad" || name.Contains("notepad++") || name == "sublime_text"
                     || name == "code" || name == "gvim" || name == "vim" || name == "ultraedit")
                     return "打开文本文档";
@@ -1003,12 +1009,15 @@ namespace ExamSystem.Client
             return set;
         }
 
-        /// <summary>服务端监考页开关：关闭后停止浏览器、文档、USB、远程、通讯、虚拟机监控。</summary>
+        /// <summary>服务端监考页开关：关闭后停止浏览器、文档、USB、远程、通讯、虚拟机、AI 客户端监控。</summary>
         private void ApplyCheatMonitorState(Dictionary<string, object> state)
         {
             bool enabled = ClientApi.B(state, "cheatMonitor", true);
-            if (enabled == _monitorEnabled) return;
+            var nextOptions = OptionsFromState(state);
+            bool optionsChanged = !SameSet(_cheatOptions, nextOptions);
+            if (enabled == _monitorEnabled && !optionsChanged) return;
             _monitorEnabled = enabled;
+            _cheatOptions = nextOptions;
             if (enabled)
             {
                 _reportedActivities.Clear();
@@ -1016,6 +1025,25 @@ namespace ExamSystem.Client
             }
             EnsureMonitorTimers();
             if (enabled && _loaded && !_submitted && !_paused && !_locked) CheckActivityAsync();
+        }
+
+        /// <summary>状态接口带回的 cheatOptions 是已选键名数组；字段缺失时按默认全选。</summary>
+        private static HashSet<string> OptionsFromState(Dictionary<string, object> state)
+        {
+            if (state == null || !state.ContainsKey("cheatOptions")) return CheatCatalog.AllSet();
+            var set = new HashSet<string>();
+            foreach (var item in ClientApi.Arr(state, "cheatOptions"))
+            {
+                var key = Convert.ToString(item);
+                if (CheatCatalog.IsKnown(key)) set.Add(key);
+            }
+            return set;
+        }
+
+        private static bool SameSet(HashSet<string> a, HashSet<string> b)
+        {
+            if (a == null || b == null) return a == b;
+            return a.Count == b.Count && a.SetEquals(b);
         }
 
         private void EnsureMonitorTimers()
@@ -1044,6 +1072,7 @@ namespace ExamSystem.Client
                 foreach (var hit in hits)
                 {
                     if (string.IsNullOrWhiteSpace(hit.Signature)) continue;
+                    if (!CheatCatalog.IsEnabled(_cheatOptions, hit.Type)) continue;
                     if (!_reportedActivities.Add(hit.Signature)) continue;
                     StartViolationCapture(hit.Type, hit.Detail);
                     break;
@@ -1056,6 +1085,7 @@ namespace ExamSystem.Client
         private void CheckUsb()
         {
             if (!_monitorEnabled || !_loaded || _submitted || _locked || _capturing) return;
+            if (!CheatCatalog.IsEnabled(_cheatOptions, "使用USB存储器")) return;
             var now = RemovableDrives();
             foreach (var d in now)
             {
@@ -1084,6 +1114,7 @@ namespace ExamSystem.Client
         private async void StartViolationCapture(string type, string detail)
         {
             if (!_monitorEnabled || _capturing || _locked || _submitted || !_loaded) return;
+            if (!CheatCatalog.IsEnabled(_cheatOptions, type)) return;
             _capturing = true;
             var shots = new List<object>();
             try

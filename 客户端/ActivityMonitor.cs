@@ -17,7 +17,7 @@ namespace ExamSystem.Client
     /// <summary>
     /// 考试期间持续检查可见窗口和常驻进程。
     /// 浏览器/文档只按“有可见窗口”判定，避免把 Chrome 等后台进程误报为作弊；
-    /// 远程控制、通讯、虚拟机按进程存在判定，因为这些程序常驻托盘也可能作弊。
+    /// 远程控制、通讯、虚拟机、人工智能客户端按进程存在判定，因为这些程序常驻托盘也可能作弊。
     /// </summary>
     public static class ActivityMonitor
     {
@@ -97,6 +97,28 @@ namespace ExamSystem.Client
         {
             "VMware", "VMware", "VMware Player", "VirtualBox", "VirtualBox", "VirtualBox",
             "QEMU", "QEMU", "QEMU", "Virtual PC"
+        };
+
+        // 桌面版人工智能客户端。网页版 AI 已由“打开浏览器”覆盖；这里补的是独立进程/托盘客户端。
+        // 不包含 Windows 自带 Copilot，避免所有 Win11 机器被误判。
+        private static readonly string[] AiNames =
+        {
+            "doubao", "chatgpt", "openai", "claude", "claude desktop", "kimi", "kimichat",
+            "qwen", "qwenchat", "tongyi", "tongyichat", "ernie", "wenxin", "yiyan",
+            "deepseek", "deepseekchat", "chatglm", "zhipu", "zhipuai", "yuanbao", "tencentyuanbao",
+            "metaso", "hailuo", "chatbox", "cherry studio", "lm studio", "anythingllm",
+            "cursor", "windsurf", "trae", "codeium", "perplexity", "poe", "monica",
+            "gemini", "characterai", "jan", "msty", "gpt4all", "xinghuo", "sparkdesk"
+        };
+
+        private static readonly string[] AiDisplay =
+        {
+            "豆包", "ChatGPT", "OpenAI", "Claude", "Claude Desktop", "Kimi", "Kimi",
+            "通义千问", "通义千问", "通义", "通义", "文心一言", "文心一言", "文心一言",
+            "DeepSeek", "DeepSeek", "ChatGLM", "智谱清言", "智谱清言", "腾讯元宝", "腾讯元宝",
+            "秘塔 AI", "海螺 AI", "Chatbox", "Cherry Studio", "LM Studio", "AnythingLLM",
+            "Cursor", "Windsurf", "Trae", "Codeium", "Perplexity", "Poe", "Monica",
+            "Gemini", "Character.AI", "Jan", "Msty", "GPT4All", "讯飞星火", "讯飞星火"
         };
 
         public static List<ActivityHit> Detect()
@@ -215,6 +237,7 @@ namespace ExamSystem.Client
             if (IndexOf(RemoteNames, name) >= 0) return "运行远程控制软件";
             if (IndexOf(ChatNames, name) >= 0) return "运行通讯软件";
             if (IndexOf(VmNames, name) >= 0) return "运行虚拟机";
+            if (IsAiProcess(name)) return "运行人工智能客户端";
             return null;
         }
 
@@ -226,7 +249,15 @@ namespace ExamSystem.Client
             if (i >= 0) return ChatDisplay[i];
             i = IndexOf(VmNames, name);
             if (i >= 0) return VmDisplay[i];
+            i = IndexOf(AiNames, name);
+            if (i >= 0) return AiDisplay[i];
             return name;
+        }
+
+        /// <summary>判断进程是否属于桌面版 AI 客户端，供前台窗口和常驻进程判定共用。</summary>
+        public static bool IsAiProcess(string name)
+        {
+            return IndexOf(AiNames, Normalize(name)) >= 0;
         }
 
         private static int IndexOf(string[] list, string value)

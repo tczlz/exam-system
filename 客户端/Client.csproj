@@ -21,6 +21,7 @@
   <ItemGroup>
     <Compile Include="..\共享\ExamCode.cs" Link="Common\ExamCode.cs" />
     <Compile Include="..\共享\AnswerDigest.cs" Link="Common\AnswerDigest.cs" />
+    <Compile Include="..\共享\CheatCatalog.cs" Link="Common\CheatCatalog.cs" />
   </ItemGroup>
 
   <ItemGroup>

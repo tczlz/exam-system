@@ -19,6 +19,7 @@ let MONITOR_NAME = '';
 let MONITOR_STATUS = '';
 let MONITOR_TIMER = null;
 let MONITOR_LAST_ALERT = 0;
+let CHEAT_OPTIONS_META = { sessionId: 0, items: [], selected: new Set() };
 let MONITOR_ALERTS = [];
 let MONITOR_ALERT_TIMER = null;
 let MONITOR_MSG_BUSY = false;
@@ -263,7 +264,7 @@ function go(page) {
   if (page === 'monitor') loadMonitorPage();
   if (page === 'review') loadReview();
   if (page === 'scores') loadScores();
-  if (page === 'network') loadNetwork();
+  if (page === 'network') { loadNetwork(); loadCheatOptionsPage(); }
   syncPageActionStates();
 }
 
@@ -411,6 +412,114 @@ async function saveNetwork() {
     toast(e.message, 3500);
   } finally {
     btn.disabled = !$('#net-list input[name="net-ip"]:checked');
+  }
+}
+
+/* ---------- 异常作弊选项 ---------- */
+const CHEAT_STATUS_NAMES = {
+  prep: '未开始', scheduled: '待开考', running: '进行中', paused: '已暂停',
+  finished: '已收卷', archived: '已完成', cleared: '已清场'
+};
+async function loadCheatOptionsPage() {
+  const sel = $('#cheat-option-session');
+  if (!sel) return;
+  try {
+    if (!EXAM.sessionId) {
+      try { await ensureExam(); } catch (e) { }
+    }
+    const d = await api('/api/session/list', undefined, 'GET');
+    const list = d.list || [];
+    if (!list.length) {
+      sel.innerHTML = '';
+      $('#cheat-option-list').innerHTML = '';
+      $('#cheat-option-empty').classList.remove('hidden');
+      $('#cheat-option-state').textContent = '';
+      $('#btn-cheat-save').disabled = true;
+      return;
+    }
+    $('#cheat-option-empty').classList.add('hidden');
+    const keep = Number(sel.value || 0);
+    const preferred = list.some(s => Number(s.Id) === keep) ? keep
+      : (list.some(s => Number(s.Id) === Number(EXAM.sessionId)) ? Number(EXAM.sessionId) : Number(list[0].Id));
+    sel.innerHTML = list.map(s =>
+      `<option value="${Number(s.Id)}">#${Number(s.Id)} ${esc(s.Name)}（${esc(CHEAT_STATUS_NAMES[s.Status] || s.Status)}）</option>`
+    ).join('');
+    sel.value = String(preferred);
+    await loadCheatOptions(preferred);
+  } catch (e) {
+    $('#cheat-option-list').innerHTML = '';
+    $('#cheat-option-empty').classList.remove('hidden');
+    $('#cheat-option-empty').textContent = '读取异常作弊选项失败：' + e.message;
+    $('#btn-cheat-save').disabled = true;
+  }
+}
+async function loadCheatOptions(sessionId) {
+  if (!sessionId) return;
+  const d = await api('/api/session/cheat-options?sessionId=' + encodeURIComponent(sessionId), undefined, 'GET');
+  CHEAT_OPTIONS_META = {
+    sessionId: Number(d.sessionId || sessionId),
+    items: d.items || [],
+    selected: new Set((d.selected || []).map(String))
+  };
+  renderCheatOptions();
+}
+function renderCheatOptions() {
+  const list = $('#cheat-option-list');
+  const items = CHEAT_OPTIONS_META.items || [];
+  if (!items.length) {
+    list.innerHTML = '<div class="empty">该场次没有可配置的选项</div>';
+    $('#btn-cheat-save').disabled = true;
+    return;
+  }
+  let html = '', lastGroup = '';
+  items.forEach(it => {
+    if (it.group !== lastGroup) {
+      lastGroup = it.group;
+      html += `<div class="cheat-option-group">${esc(it.group)}</div>`;
+    }
+    const on = CHEAT_OPTIONS_META.selected.has(String(it.key));
+    html += `<label class="cheat-option-item ${on ? 'is-on' : ''}">
+      <input type="checkbox" class="cheat-option-chk" data-key="${esc(it.key)}" ${on ? 'checked' : ''}>
+      <span>${esc(it.label)}</span>
+    </label>`;
+  });
+  list.innerHTML = html;
+  list.querySelectorAll('.cheat-option-chk').forEach(chk => {
+    chk.onchange = () => {
+      chk.closest('.cheat-option-item').classList.toggle('is-on', chk.checked);
+      updateCheatOptionState();
+    };
+  });
+  updateCheatOptionState();
+}
+function updateCheatOptionState() {
+  const total = ($('#cheat-option-list').querySelectorAll('.cheat-option-chk') || []).length;
+  const checked = ($('#cheat-option-list').querySelectorAll('.cheat-option-chk:checked') || []).length;
+  $('#cheat-option-state').textContent = total ? `已选 ${checked} / ${total} 项` : '';
+  $('#btn-cheat-save').disabled = !CHEAT_OPTIONS_META.sessionId || total === 0;
+}
+function setCheatOptionAll(on) {
+  $('#cheat-option-list').querySelectorAll('.cheat-option-chk').forEach(chk => {
+    chk.checked = on;
+    chk.closest('.cheat-option-item').classList.toggle('is-on', on);
+  });
+  updateCheatOptionState();
+}
+async function saveCheatOptions() {
+  const sid = Number(CHEAT_OPTIONS_META.sessionId || 0);
+  if (!sid) { toast('请先选择考试场次'); return; }
+  const keys = Array.from($('#cheat-option-list').querySelectorAll('.cheat-option-chk:checked')).map(c => c.dataset.key);
+  if (!keys.length && !confirm('当前没有勾选任何异常/作弊情况。保存后本场将不再把任何情况判为异常/作弊，确定保存吗？')) return;
+  const btn = $('#btn-cheat-save');
+  btn.disabled = true;
+  try {
+    const d = await api('/api/session/cheat-options', { sessionId: sid, options: keys });
+    toast(d.msg || '异常作弊选项已保存', 3200);
+    await loadCheatOptions(sid);
+  } catch (e) {
+    toast(e.message, 3500);
+  } finally {
+    updateCheatOptionState();
   }
 }
 
@@ -2916,12 +3025,12 @@ function paintCheatSwitch(btn, text, bar, desc) {
     btn.setAttribute('aria-pressed', MONITOR_CHEAT_ON ? 'true' : 'false');
     btn.disabled = MONITOR_SWITCH_BUSY;
     btn.title = MONITOR_CHEAT_ON
-      ? '已开启：检测浏览器、文档、USB、远程控制、通讯软件和虚拟机'
+      ? '已开启：检测浏览器、文档、USB、远程控制、通讯软件、虚拟机和人工智能客户端'
       : '已关闭：不启动上述环境检测，也不自动锁定答题';
   }
   if (bar) bar.classList.toggle('off', !MONITOR_CHEAT_ON);
   if (desc) desc.textContent = MONITOR_CHEAT_ON
-    ? '浏览器、文档、USB、远程控制、通讯软件、虚拟机检测'
+    ? '浏览器、文档、USB、远程控制、通讯软件、虚拟机、人工智能客户端检测'
     : '本场环境检测已停止，不会因上述行为自动锁定';
   if (text) {
     text.textContent = MONITOR_SWITCH_BUSY ? '处理中' : (MONITOR_CHEAT_ON ? '已开启' : '已关闭');
@@ -2939,7 +3048,7 @@ async function toggleCheatMonitor(sessionId) {
   if (!targetId) { toast('请先打开一场考试'); return; }
   if (MONITOR_SWITCH_BUSY) return;
   const next = !MONITOR_CHEAT_ON;
-  if (!next && !confirm('关闭本场作弊监控？\n关闭后考试端不再检测浏览器、文档、USB、远程控制、通讯软件和虚拟机，也不会因此自动锁定答题。\n中途退出和登录别人账号仍会记录。')) return;
+  if (!next && !confirm('关闭本场作弊监控？\n关闭后考试端不再检测浏览器、文档、USB、远程控制、通讯软件、虚拟机和人工智能客户端，也不会因此自动锁定答题。\n中途退出和登录别人账号仍会按“异常作弊选项”记录。')) return;
   MONITOR_SWITCH_BUSY = true;
   renderCheatMonitorSwitch();
   try {
@@ -3998,6 +4107,11 @@ function init() {
   $('#btn-export').onclick = exportScores;
   $('#btn-net-refresh').onclick = loadNetwork;
   $('#btn-net-save').onclick = saveNetwork;
+  $('#btn-cheat-refresh').onclick = loadCheatOptionsPage;
+  $('#btn-cheat-all').onclick = () => setCheatOptionAll(true);
+  $('#btn-cheat-none').onclick = () => setCheatOptionAll(false);
+  $('#btn-cheat-save').onclick = saveCheatOptions;
+  $('#cheat-option-session').onchange = e => loadCheatOptions(Number(e.target.value || 0)).catch(err => toast(err.message, 3500));
   $('#modal-close').onclick = closeModal;
   syncPageActionStates();
 }

@@ -6,7 +6,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png">
 <link rel="icon" type="image/png" sizes="64x64" href="/icon-64.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=20261201f">
+<link rel="stylesheet" href="style.css?v=20261201g">
 </head>
 <body>
 
@@ -331,6 +331,28 @@
         </div>
 
         <div class="card" style="margin-top:14px">
+          <div class="card-head">
+            <h2>异常作弊选项</h2>
+            <span class="hint">选择本场考试中哪些情况算异常/作弊，可多选</span>
+            <div class="btn-row"><button class="btn" id="btn-cheat-refresh">刷新</button></div>
+          </div>
+          <div class="cheat-option-toolbar">
+            <label>考试场次
+              <select id="cheat-option-session"></select>
+            </label>
+            <span id="cheat-option-state" class="hint"></span>
+          </div>
+          <div class="net-help">只控制“哪些情况算异常/作弊”；作弊监控总开关仍在监考页。未勾选的情况，客户端不再触发对应监控，服务端也会忽略。</div>
+          <div id="cheat-option-list" class="cheat-option-list"></div>
+          <div id="cheat-option-empty" class="empty hidden">暂无可配置的考试场次</div>
+          <div class="net-save">
+            <button class="btn" id="btn-cheat-all">全选</button>
+            <button class="btn" id="btn-cheat-none">清空</button>
+            <button class="btn primary" id="btn-cheat-save" disabled>保存选项</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:14px">
           <div class="card-head"><h2>系统重置</h2></div>
           <div id="reset-list" class="reset-list"></div>
         </div>
@@ -348,7 +370,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="app.js?v=20261201f"></script>
+<script src="app.js?v=20261201g"></script>
 </body>
 </html>
 
