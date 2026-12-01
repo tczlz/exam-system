@@ -63,10 +63,11 @@ namespace ExamSystem.Server
                 return;
             }
 
-            var stu = Db.Query("SELECT Id,Code,Name,ClassName,Pwd FROM Students WHERE Code=@p0", studentCode);
-            if (stu.Count == 0) { Fail(ctx, "考生账号不存在"); return; }
-            if (Db.Val<string>(stu[0], "Pwd") != pwd) { Fail(ctx, "密码不正确"); return; }
-            int studentId = Db.Val<int>(stu[0], "Id");
+            // 只有学号和密码都验证通过后，才允许签发令牌、写入登录状态或记录登录异常。
+            // 学号不存在、密码错误等失败尝试不得留下任何“已登录”痕迹。
+            List<Dictionary<string, object>> stu;
+            int studentId;
+            if (!AuthenticateStudent(ctx, studentCode, pwd, out stu, out studentId)) return;
             int loginBehaviorId = 0;
 
             var joined = Db.Query("SELECT COALESCE(Absent,0) Absent,COALESCE(Submitted,0) Submitted FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", info.Session, studentId);
@@ -114,6 +115,21 @@ namespace ExamSystem.Server
                 { "loginAnomaly", loginBehaviorId > 0 },
                 { "loginBehaviorId", loginBehaviorId }
             });
+        }
+
+        /// <summary>
+        /// 校验考生学号与登录密码。只做身份认证，不签发令牌、不更新 LastSeen/MachineName、
+        /// 不写入登录截图或异常记录；认证失败时直接返回错误。
+        /// </summary>
+        private static bool AuthenticateStudent(HttpListenerContext ctx, string studentCode, string pwd,
+            out List<Dictionary<string, object>> stu, out int studentId)
+        {
+            stu = Db.Query("SELECT Id,Code,Name,ClassName,Pwd FROM Students WHERE Code=@p0", studentCode);
+            studentId = 0;
+            if (stu.Count == 0) { Fail(ctx, "考生账号不存在"); return false; }
+            if (Db.Val<string>(stu[0], "Pwd") != pwd) { Fail(ctx, "密码不正确"); return false; }
+            studentId = Db.Val<int>(stu[0], "Id");
+            return true;
         }
 
         private static bool SameCode(string a, string b)

@@ -11,6 +11,7 @@ namespace ExamSystem.Client
     public partial class LoginWindow : Window
     {
         private bool _formatting;
+        private bool _loggingIn;
 
         public LoginWindow()
         {
@@ -66,6 +67,7 @@ namespace ExamSystem.Client
 
         private async void BtnLogin_Click(object sender, RoutedEventArgs e)
         {
+            if (_loggingIn) return;
             var code = (TxtCode.Text ?? "").Trim();
             var stu = (TxtStudent.Text ?? "").Trim();
             var pwd = TxtPwd.Password;
@@ -75,6 +77,7 @@ namespace ExamSystem.Client
             if (stu.Length == 0) { TxtMsg.Text = "请输入学号"; return; }
             if (pwd.Length == 0) { TxtMsg.Text = "请输入密码"; return; }
 
+            _loggingIn = true;
             BtnLogin.IsEnabled = false;
             BtnLogin.Content = "正在连接考场…";
             try
@@ -161,6 +164,7 @@ namespace ExamSystem.Client
             }
             finally
             {
+                _loggingIn = false;
                 BtnLogin.IsEnabled = true;
                 BtnLogin.Content = "进入考场";
             }
