@@ -176,6 +176,8 @@ namespace ExamSystem.Server
                 case "/api/session/restart": SessionRestart(ctx); return;
                 case "/api/session/force": SessionForce(ctx); return;
                 case "/api/session/monitor": SessionMonitor(ctx); return;
+                case "/api/session/student-lock": SessionStudentLock(ctx); return;
+                case "/api/session/cheat-monitor": SessionCheatMonitor(ctx); return;
                 case "/api/session/alert/ack": SessionAlertAck(ctx); return;
                 case "/api/session/notices": SessionNoticesApi(ctx); return;
                 case "/api/session/notice/ack": SessionNoticeAck(ctx); return;
@@ -286,6 +288,11 @@ namespace ExamSystem.Server
             var scope = Conv.Get<string>(b, "scope", "all").Trim().ToLowerInvariant();
             if (Array.IndexOf(new[] { "exam", "paper", "students", "questions", "all" }, scope) < 0)
             { Fail(ctx, "重置范围不正确"); return; }
+            var pwd = Conv.Get<string>(b, "pwd", "");
+            var teachers = Db.Query("SELECT Pwd FROM Teachers LIMIT 1");
+            if (teachers.Count == 0) { Fail(ctx, "请先设置服务器登录密码"); return; }
+            if (string.IsNullOrEmpty(pwd) || !string.Equals(Db.Val<string>(teachers[0], "Pwd"), pwd, StringComparison.Ordinal))
+            { Fail(ctx, "服务器登录密码不正确，重置未执行"); return; }
 
             using (var c = Db.OpenMain())
             using (var tx = c.BeginTransaction())
@@ -1337,6 +1344,7 @@ namespace ExamSystem.Server
             var rows = Db.Query(@"SELECT s.Id,s.PaperId,s.Name,s.Mode,s.Status,s.Code,CONVERT(NVARCHAR(20),s.StartAt,120) StartAt,
                 CONVERT(NVARCHAR(20),s.EndAt,120) EndAt,s.DurationMin,s.ClearStatus,p.Name PaperName,p.TotalScore,
                 s.ShuffleSmall,s.ShuffleOptions,COALESCE(s.PausedRemainingSec,-1) PausedRemainingSec,
+                COALESCE(s.CheatMonitorEnabled,1) CheatMonitorEnabled,
                 CONVERT(NVARCHAR(20),s.PausedAt,120) PausedAt,COALESCE(s.ExtraMinutes,0) ExtraMinutes,
                 CONVERT(NVARCHAR(20),s.ExamArchiveAt,120) ExamArchiveAt,CONVERT(NVARCHAR(20),s.ReviewArchiveAt,120) ReviewArchiveAt,s.ExamArchiveDir,s.ReviewArchiveDir,
                 (SELECT COUNT(1) FROM SessionStudents ss WHERE ss.SessionId=s.Id) Students,
@@ -1627,22 +1635,86 @@ namespace ExamSystem.Server
         private static void SessionMonitor(HttpListenerContext ctx)
         {
             int id = Qi(ctx, "sessionId");
-            var rows = Db.Query(@"SELECT st.Code,st.Name,st.Major,COALESCE(cl.Name,st.ClassName) ClassName,ss.Status,ss.Submitted,ss.TotalScore,
+            var rows = Db.Query(@"SELECT ss.StudentId,st.Code,st.Name,st.Major,COALESCE(cl.Name,st.ClassName) ClassName,ss.Status,ss.Submitted,ss.TotalScore,
                 COALESCE(ss.Absent,0) Absent,CONVERT(NVARCHAR(20),ss.AbsentAt,120) AbsentAt,
                 CONVERT(NVARCHAR(20),ss.SubmitAt,120) SubmitAt,CONVERT(NVARCHAR(20),ss.LastSeen,120) LastSeen,
+                CONVERT(NVARCHAR(20),ss.JoinedAt,120) JoinedAt,
                 (SELECT COUNT(1) FROM Answers a WHERE a.SessionId=ss.SessionId AND a.StudentId=ss.StudentId) Answered,
                 (SELECT COUNT(1) FROM Behaviors b WHERE b.SessionId=ss.SessionId AND b.StudentId=ss.StudentId
                     AND b.BType NOT IN ('切换窗口','窗口失去焦点')) Violations,
-                COALESCE((SELECT Locked FROM StudentLocks lk WHERE lk.SessionId=ss.SessionId AND lk.StudentId=ss.StudentId),0) Locked
+                COALESCE((SELECT COUNT(1) FROM Behaviors b WHERE b.SessionId=ss.SessionId AND b.StudentId=ss.StudentId
+                    AND b.BType NOT IN ('切换窗口','窗口失去焦点','中途退出','中途登录别人账号')),0) CheatCount,
+                COALESCE((SELECT COUNT(1) FROM Behaviors b WHERE b.SessionId=ss.SessionId AND b.StudentId=ss.StudentId
+                    AND b.BType IN ('中途退出','中途登录别人账号')),0) AnomalyCount,
+                COALESCE((SELECT MIN(b.Ts) FROM Behaviors b WHERE b.SessionId=ss.SessionId AND b.StudentId=ss.StudentId
+                    AND b.BType NOT IN ('切换窗口','窗口失去焦点','中途退出','中途登录别人账号')),'') FirstCheatAt,
+                COALESCE((SELECT MIN(b.Ts) FROM Behaviors b WHERE b.SessionId=ss.SessionId AND b.StudentId=ss.StudentId
+                    AND b.BType IN ('中途退出','中途登录别人账号')),'') FirstAnomalyAt,
+                COALESCE((SELECT Locked FROM StudentLocks lk WHERE lk.SessionId=ss.SessionId AND lk.StudentId=ss.StudentId),0) Locked,
+                COALESCE((SELECT Reason FROM StudentLocks lk WHERE lk.SessionId=ss.SessionId AND lk.StudentId=ss.StudentId),'') LockReason
                 FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId LEFT JOIN Classes cl ON cl.Id=st.ClassId
                 WHERE ss.SessionId=@p0 ORDER BY st.Code", id);
-            var session = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,CONVERT(NVARCHAR(20),ExamArchiveAt,120) ExamArchiveAt,CONVERT(NVARCHAR(20),ReviewArchiveAt,120) ReviewArchiveAt FROM Sessions WHERE Id=@p0", id);
+            var session = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,CONVERT(NVARCHAR(20),ExamArchiveAt,120) ExamArchiveAt,CONVERT(NVARCHAR(20),ReviewArchiveAt,120) ReviewArchiveAt,COALESCE(CheatMonitorEnabled,1) CheatMonitorEnabled FROM Sessions WHERE Id=@p0", id);
             var alerts = Db.Query(@"SELECT a.Id,st.Code,st.Name,a.BehaviorId,a.BType,a.Detail,CONVERT(NVARCHAR(20),a.Ts,120) Ts
                 FROM BehaviorAlerts a JOIN Students st ON st.Id=a.StudentId
                 WHERE a.SessionId=@p0 AND COALESCE(a.Notified,0)=0 ORDER BY a.Id DESC", id);
             var notices = Db.Query(@"SELECT Id,Kind,Message,CONVERT(NVARCHAR(20),Ts,120) Ts
                 FROM SessionNotices WHERE SessionId=@p0 AND COALESCE(Acknowledged,0)=0 ORDER BY Id", id);
-            Ok(ctx, new Dictionary<string, object> { { "session", session.Count > 0 ? session[0] : null }, { "list", rows }, { "alerts", alerts }, { "notices", notices } });
+            Ok(ctx, new Dictionary<string, object> { { "session", session.Count > 0 ? session[0] : null }, { "list", rows }, { "alerts", alerts }, { "notices", notices }, { "cheatMonitor", session.Count > 0 ? Db.Val<int>(session[0], "CheatMonitorEnabled") != 0 : true } });
+        }
+
+        /// <summary>监考页按学生停考/继续：直接写入 StudentLocks，客户端下一次状态轮询即锁定或恢复。</summary>
+        private static void SessionStudentLock(HttpListenerContext ctx)
+        {
+            var b = Body(ctx);
+            int sessionId = Conv.Get<int>(b, "sessionId", 0);
+            int studentId = Conv.Get<int>(b, "studentId", 0);
+            bool locked = Conv.Get<int>(b, "locked", 1) != 0;
+            if (sessionId <= 0 || studentId <= 0) { Fail(ctx, "缺少考试场次或考生"); return; }
+            var session = Db.Query("SELECT Id,Name,Status FROM Sessions WHERE Id=@p0", sessionId);
+            if (session.Count == 0) { Fail(ctx, "考试不存在"); return; }
+            var status = Db.Val<string>(session[0], "Status");
+            if (status != "running" && status != "paused") { Fail(ctx, "只有进行中或已暂停的考试可以停考/继续"); return; }
+            var stu = Db.Query("SELECT st.Code,st.Name FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId WHERE ss.SessionId=@p0 AND ss.StudentId=@p1", sessionId, studentId);
+            if (stu.Count == 0) { Fail(ctx, "该考生不在本场考试名单"); return; }
+            var code = Db.Val<string>(stu[0], "Code");
+            var name = Db.Val<string>(stu[0], "Name");
+            if (locked)
+            {
+                Db.ExecBoth(@"INSERT OR REPLACE INTO StudentLocks(SessionId,StudentId,Locked,Reason,BehaviorId,LockedAt,UnlockedAt)
+                    VALUES(@p0,@p1,1,'监考教师停考',NULL,datetime('now','localtime'),NULL)", sessionId, studentId);
+            }
+            else
+            {
+                Db.ExecBoth("UPDATE StudentLocks SET Locked=0,UnlockedAt=datetime('now','localtime') WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+            }
+            Db.Log("监考教师" + (locked ? "停考" : "继续") + "：" + code + " " + name + "（场次" + sessionId + "）");
+            Ok(ctx, new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "studentId", studentId },
+                { "locked", locked },
+                { "msg", locked ? "已停考并锁定 " + code + " " + name : "已恢复 " + code + " " + name + " 答题" }
+            });
+        }
+
+        /// <summary>监考页作弊监控总开关：按场次保存，客户端下次状态轮询即生效。</summary>
+        private static void SessionCheatMonitor(HttpListenerContext ctx)
+        {
+            var b = Body(ctx);
+            int id = Conv.Get<int>(b, "sessionId", 0);
+            bool enabled = Conv.Get<bool>(b, "enabled", true);
+            if (id <= 0) { Fail(ctx, "缺少考试场次"); return; }
+            var rows = Db.Query("SELECT Id,Name,Status FROM Sessions WHERE Id=@p0", id);
+            if (rows.Count == 0) { Fail(ctx, "考试不存在"); return; }
+            Db.ExecBoth("UPDATE Sessions SET CheatMonitorEnabled=@p0 WHERE Id=@p1", enabled ? 1 : 0, id);
+            Db.Log("监考作弊监控 " + (enabled ? "开启" : "关闭") + " 场次" + id);
+            Ok(ctx, new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "cheatMonitor", enabled },
+                { "msg", enabled ? "本场作弊监控已开启" : "本场作弊监控已关闭" }
+            });
         }
 
         private static void SessionAlertAck(HttpListenerContext ctx)

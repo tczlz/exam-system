@@ -6,7 +6,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png">
 <link rel="icon" type="image/png" sizes="64x64" href="/icon-64.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=20261201f">
 </head>
 <body>
 
@@ -58,6 +58,7 @@
       <a class="nav-item" data-page="students" data-short="生" title="考生"><span class="nav-label">考生</span><span class="nav-short">生</span></a>
       <a class="nav-item" data-page="compose" data-short="卷" title="试卷"><span class="nav-label">试卷</span><span class="nav-short">卷</span></a>
       <a class="nav-item" data-page="sessions" data-short="考" title="考试"><span class="nav-label">考试</span><span class="nav-short">考</span></a>
+      <a class="nav-item" data-page="monitor" data-short="监" title="监考"><span class="nav-label">监考</span><span class="nav-short">监</span></a>
       <a class="nav-item" data-page="review" data-short="阅" title="阅卷"><span class="nav-label">阅卷</span><span class="nav-short">阅</span></a>
       <a class="nav-item" data-page="scores" data-short="绩" title="成绩"><span class="nav-label">成绩</span><span class="nav-short">绩</span></a>
       <a class="nav-item" data-page="network" data-short="设" title="设置"><span class="nav-label">设置</span><span class="nav-short">设</span></a>
@@ -234,20 +235,46 @@
               <button class="btn" id="btn-gen-code" disabled>考试码</button>
             </div>
           </div>
+          <div id="exam-cheat-bar" class="monitor-cheat-bar on hidden" style="margin-top:14px">
+            <div class="monitor-cheat-copy">
+              <b>作弊监控</b>
+              <span class="hint" id="exam-cheat-monitor-desc">浏览器、文档、USB、远程控制、通讯软件、虚拟机检测</span>
+            </div>
+            <div class="monitor-switch-wrap">
+              <button type="button" class="monitor-switch on" id="btn-exam-cheat-monitor" onclick="toggleCheatMonitor(EXAM.sessionId)" aria-pressed="true" aria-label="开启或关闭本场作弊监控" title="控制浏览器、文档、USB、远程控制、通讯软件和虚拟机检测">
+                <span class="monitor-switch-knob"></span>
+              </button>
+              <span class="monitor-switch-text on" id="exam-cheat-monitor-text">已开启</span>
+            </div>
+          </div>
           <div id="exam-panel"></div>
         </div>
+      </section>
 
-        <div class="card hidden" id="monitor-card">
-          <div class="card-head"><h2>监考 · <span id="mon-title"></span></h2>
+      <!-- 监考 -->
+      <section id="page-monitor" class="page hidden">
+        <div class="card" id="monitor-card">
+          <div class="card-head">
+            <h2>监考 · <span id="mon-title">尚未初始化考试</span> <span class="hint" id="monitor-count"></span></h2>
             <div class="btn-row">
+              <input id="monitor-search" class="w260" type="search" placeholder="搜索学号或姓名" autocomplete="off" aria-label="搜索学号或姓名">
               <button class="btn" id="btn-refresh-mon" disabled>刷新</button>
-              <button class="btn" id="btn-verify" disabled>三方校验</button>
-              <button class="btn danger" id="btn-clear" disabled>下发清除</button>
+            </div>
+          </div>
+          <div class="monitor-cheat-bar on" id="monitor-cheat-bar">
+            <div class="monitor-cheat-copy">
+              <b>作弊监控</b>
+              <span class="hint" id="cheat-monitor-desc">浏览器、文档、USB、远程控制、通讯软件、虚拟机检测</span>
+            </div>
+            <div class="monitor-switch-wrap">
+              <button type="button" class="monitor-switch on" id="btn-cheat-monitor" onclick="toggleCheatMonitor()" aria-pressed="true" aria-label="开启或关闭本场作弊监控" title="控制浏览器、文档、USB、远程控制、通讯软件和虚拟机检测">
+                <span class="monitor-switch-knob"></span>
+              </button>
+              <span class="monitor-switch-text on" id="cheat-monitor-text">已开启</span>
             </div>
           </div>
           <div id="monitor-alert" class="monitor-alert hidden"></div>
           <div id="monitor-list" class="table-wrap"></div>
-          <div id="verify-box" class="verify-box"></div>
         </div>
       </section>
 
@@ -318,6 +345,9 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="app.js"></script>
+<script src="app.js?v=20261201f"></script>
 </body>
 </html>
+
+
+

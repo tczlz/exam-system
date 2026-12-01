@@ -135,7 +135,22 @@ td.wrap{white-space:normal;max-width:420px}
 .q-stem-cell{max-width:520px;overflow:hidden;text-overflow:ellipsis}
 
 /* 监考 */
-.verify-box{margin-top:14px}
+.monitor-cheat-bar{display:flex;align-items:center;justify-content:space-between;gap:12px 18px;flex-wrap:wrap;margin:0 0 14px;padding:11px 14px;border:1px solid #c7f0d8;border-radius:10px;background:#f2fdf7}
+.monitor-cheat-bar.off{border-color:#f5d9a8;background:#fff8ec}
+.monitor-cheat-copy{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.monitor-cheat-copy b{font-size:14px;color:#101828;white-space:nowrap}
+.monitor-cheat-bar.off .monitor-cheat-copy b{color:#b54708}
+.monitor-switch-wrap{display:flex;align-items:center;gap:8px;white-space:nowrap;flex:none}
+.monitor-switch{position:relative;width:46px;height:26px;padding:0;border:1px solid #d0d5dd;border-radius:999px;background:#e4e7ec;cursor:pointer;transition:background .18s,border-color .18s;flex:none}
+.monitor-switch .monitor-switch-knob{position:absolute;left:2px;top:2px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(16,24,40,.22);transition:left .18s}
+.monitor-switch.on{background:#12b76a;border-color:#12b76a}
+.monitor-switch.on .monitor-switch-knob{left:22px}
+.monitor-switch:hover{filter:brightness(.98)}
+.monitor-switch:disabled{opacity:.55;cursor:not-allowed;filter:none}
+.monitor-switch-text{font-size:12px;font-weight:600;color:#067647;min-width:36px}
+.monitor-switch-text.off{color:#b54708}
+.monitor-switch-text.busy{color:#667085}
+.monitor-switch-sep{width:1px;height:18px;background:#e4e7ec;margin:0 2px}
 .badge{display:inline-block;padding:2px 8px;border-radius:6px;font-size:12px;font-weight:500}
 .badge.ok{background:#eafaf1;color:#067647}
 .badge.bad{background:#fff1f1;color:#b42318}
@@ -334,6 +349,16 @@ td.wrap{white-space:normal;max-width:420px}
 .monitor-alert{margin:0 0 12px;padding:12px 14px;border:1px solid #fda29b;border-radius:10px;background:#fff1f0;color:#b42318;font-size:14px;line-height:1.65}
 .monitor-alert b{font-size:14px;font-weight:600}
 .monitor-alert .time{color:#912018;font-weight:600}
+
+/* 监考列表状态配色：作弊红、异常棕、未登录蓝、正常黑 */
+#monitor-list tr.mon-cheat td:not(:last-child),
+#monitor-list tr.mon-cheat td:not(:last-child) .hint{color:#d92d20;font-weight:700}
+#monitor-list tr.mon-anomaly td:not(:last-child),
+#monitor-list tr.mon-anomaly td:not(:last-child) .hint{color:#8a4b08;font-weight:700}
+#monitor-list tr.mon-unlogged td:not(:last-child),
+#monitor-list tr.mon-unlogged td:not(:last-child) .hint{color:#175cd3;font-weight:700}
+#monitor-list tr.mon-normal td:not(:last-child),
+#monitor-list tr.mon-normal td:not(:last-child) .hint{color:#101828;font-weight:400}
 
 /* 网络设置 */
 .net-current{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px;border:1px solid #dbe8fb;background:#f6f9ff;border-radius:10px;margin-bottom:10px}

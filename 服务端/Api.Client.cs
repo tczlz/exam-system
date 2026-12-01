@@ -135,7 +135,7 @@ namespace ExamSystem.Server
             var t = StudentToken(ctx);
             if (t == null) return;
 
-            var sess = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,COALESCE(PausedRemainingSec,-1) PausedRemainingSec FROM Sessions WHERE Id=@p0", t.SessionId);
+            var sess = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,COALESCE(PausedRemainingSec,-1) PausedRemainingSec,COALESCE(CheatMonitorEnabled,1) CheatMonitorEnabled FROM Sessions WHERE Id=@p0", t.SessionId);
             if (sess.Count == 0) { Fail(ctx, "场次已不存在"); return; }
             var st = Db.Val<string>(sess[0], "Status");
             int remaining = -1;
@@ -158,6 +158,7 @@ namespace ExamSystem.Server
             var dict = new Dictionary<string, object>
             {
                 { "status", st },
+                { "cheatMonitor", sess.Count > 0 && Db.Val<int>(sess[0], "CheatMonitorEnabled") != 0 },
                 { "sessionName", Db.Val<string>(sess[0], "Name") },
                 { "remaining", remaining },
                 { "mode", Db.Val<string>(sess[0], "Mode") },
@@ -334,13 +335,16 @@ namespace ExamSystem.Server
             if (t == null) return;
             var b = Body(ctx);
             var violations = Conv.List(b, "violations");
+            bool monitorOn = IsCheatMonitorEnabled(t.SessionId);
             using (var c = Db.OpenMain())
             {
                 Db.Exec(c, "UPDATE SessionStudents SET LastSeen=GETDATE() WHERE SessionId=@p0 AND StudentId=@p1", t.SessionId, t.StudentId);
                 foreach (var v in violations)
                 {
+                    var type = Conv.Get<string>(v, "type", "未知");
+                    if (!monitorOn && !IsIntegrityType(type)) continue;
                     Db.ExecBoth("INSERT INTO Behaviors(SessionId,StudentId,BType,Detail) VALUES(@p0,@p1,@p2,@p3)",
-                        t.SessionId, t.StudentId, Conv.Get<string>(v, "type", "未知"), Conv.Get<string>(v, "detail", ""));
+                        t.SessionId, t.StudentId, type, Conv.Get<string>(v, "detail", ""));
                 }
             }
             Ok(ctx, null);
@@ -353,6 +357,17 @@ namespace ExamSystem.Server
             var b = Body(ctx);
             var type = Conv.Get<string>(b, "type", "违规");
             var detail = Conv.Get<string>(b, "detail", "");
+            if (!IsCheatMonitorEnabled(t.SessionId) && !IsIntegrityType(type))
+            {
+                Ok(ctx, new Dictionary<string, object>
+                {
+                    { "saved", false },
+                    { "ignored", true },
+                    { "locked", false },
+                    { "msg", "本场已关闭作弊监控" }
+                });
+                return;
+            }
             var shots = Conv.List(b, "screenshots");
             var savedShots = new List<Dictionary<string, object>>();
             int seq = 1;
@@ -433,12 +448,27 @@ namespace ExamSystem.Server
             });
         }
 
+        private static bool IsIntegrityType(string type)
+        {
+            if (string.IsNullOrWhiteSpace(type)) return false;
+            var t = type.Trim();
+            return t == "中途退出" || t == "中途登录别人账号";
+        }
+
+        private static bool IsCheatMonitorEnabled(int sessionId)
+        {
+            var rows = Db.Query("SELECT COALESCE(CheatMonitorEnabled,1) CheatMonitorEnabled FROM Sessions WHERE Id=@p0", sessionId);
+            return rows.Count == 0 || Db.Val<int>(rows[0], "CheatMonitorEnabled") != 0;
+        }
+
         private static bool IsAnomalyType(string type)
         {
             if (string.IsNullOrWhiteSpace(type)) return false;
             var t = type.Trim();
             return t == "中途退出" || t == "中途登录别人账号" || t == "打开浏览器"
-                || t == "使用USB存储器" || t == "打开Word文档" || t == "打开PDF文档" || t == "打开文本文档";
+                || t == "使用USB存储器" || t == "打开Word文档" || t == "打开PDF文档" || t == "打开文本文档"
+                || t == "打开电子表格" || t == "打开演示文档"
+                || t == "运行远程控制软件" || t == "运行通讯软件" || t == "运行虚拟机";
         }
 
         private static string StudentMachine(int sessionId, int studentId)
@@ -593,6 +623,12 @@ namespace ExamSystem.Server
         {
             var t = StudentToken(ctx);
             if (t == null) return;
+            var lockRows = Db.Query("SELECT Reason FROM StudentLocks WHERE SessionId=@p0 AND StudentId=@p1 AND COALESCE(Locked,0)=1", t.SessionId, t.StudentId);
+            if (lockRows.Count > 0 && Db.Val<string>(lockRows[0], "Reason") == "监考教师停考")
+            {
+                Fail(ctx, "监考教师已停考，请等待教师点击“继续”后恢复答题");
+                return;
+            }
             var pwd = Conv.Get<string>(Body(ctx), "pwd", "");
             var teachers = Db.Query("SELECT Pwd FROM Teachers LIMIT 1");
             if (teachers.Count == 0 || Db.Val<string>(teachers[0], "Pwd") != pwd)

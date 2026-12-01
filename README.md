@@ -11,6 +11,8 @@
 - 阅卷评分：逐题评分、评语、自动保存、成绩汇总
 - 成绩与导出：成绩页、按学号/姓名查询、成绩 Excel 导出、答卷 Word/PDF 导出
 - 异常监控：浏览器、Word、PDF、文本、USB、中途退出、登录他人账号；定时截屏、服务端提示、考试端锁定与教师密码解锁
+- 独立监考页：按学号排序，未登录、作弊、异常学生按发生顺序置顶并分色高亮，支持按学号/姓名搜索和停考/继续
+- 系统重置：重置考试、试卷、考生名单、题库和全部重置均需验证服务器登录密码
 - 归档管理：交卷、评阅、清场后自动归档；归档数据加密压缩存储，入口密码校验
 - 网络设置：多网卡环境下列出 IPv4，虚拟网卡自动禁用，教师可选择考试码使用的服务端地址
 
@@ -21,6 +23,7 @@ ExamSystem.sln
 共享/        公共协议、考试码、答案摘要、表格解析
 服务端/      HTTP 服务、SQLite 数据库、教师端 Web、导出
 客户端/      WPF 考试端
+启动器/      Windows 服务端管理器
 工具/        判分测试工具
 docs/        需求文档
 ```
@@ -43,6 +46,7 @@ dotnet build .\ExamSystem.sln -c Release
 ```powershell
 dotnet build .\服务端\Server.csproj -c Release
 dotnet build .\客户端\Client.csproj -c Release
+dotnet build .\启动器\Launcher.csproj -c Release
 ```
 
 ## 运行

@@ -33,10 +33,11 @@ namespace ExamSystem.Client
 
         private readonly HashSet<int> _dirty = new HashSet<int>();
         private readonly Queue<object> _violations = new Queue<object>();
+        private readonly HashSet<string> _reportedActivities = new HashSet<string>();
 
-        private DispatcherTimer _tick, _heartbeat, _save, _poll, _devices;
+        private DispatcherTimer _tick, _heartbeat, _save, _poll, _devices, _activities;
         private int _remaining = -1;
-        private bool _loaded, _submitted, _loadingUi, _saving, _offline, _paused, _locked, _capturing, _exitReported;
+        private bool _loaded, _submitted, _loadingUi, _saving, _offline, _paused, _locked, _capturing, _exitReported, _scanning, _monitorEnabled = true;
         private HashSet<string> _knownUsb = new HashSet<string>();
 
         [DllImport("user32.dll")]
@@ -54,6 +55,7 @@ namespace ExamSystem.Client
             InitializeComponent();
             _api = api;
             _state = state;
+            _monitorEnabled = ClientApi.B(state, "cheatMonitor", true);
 
             TxtSession.Text = api.SessionName;
             TxtStudent.Text = api.StudentName + "　" + api.StudentCode;
@@ -74,6 +76,9 @@ namespace ExamSystem.Client
             _devices = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
             _devices.Tick += (s, e) => CheckUsb();
 
+            _activities = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+            _activities.Tick += (s, e) => CheckActivityAsync();
+
             Loaded += async (s, e) => await StartAsync();
             Deactivated += (s, e) => OnWindowDeactivated();
             Closing += OnClosing;
@@ -87,6 +92,7 @@ namespace ExamSystem.Client
             try
             {
                 var st = await Task.Run(() => _api.GetState());
+                ApplyCheatMonitorState(st);
                 if (ClientApi.B(st, "locked"))
                 {
                     ApplyViolationLock(st);
@@ -121,6 +127,7 @@ namespace ExamSystem.Client
             {
                 var st = await Task.Run(() => _api.GetState());
                 var status = ClientApi.S(st, "status");
+                ApplyCheatMonitorState(st);
                 if (ClientApi.B(st, "needsClear"))
                 {
                     var removed = LocalCache.ClearAll();
@@ -129,6 +136,7 @@ namespace ExamSystem.Client
                 if (ClientApi.B(st, "locked"))
                 {
                     ApplyViolationLock(st);
+                    EnsureMonitorTimers();
                     return;
                 }
                 if (_locked)
@@ -178,11 +186,14 @@ namespace ExamSystem.Client
                 {
                     _poll.Stop();
                     _tick.Stop();
+                    _activities.Stop();
+                    _devices.Stop();
                     SetExamLocked(true);
                     MaskTitle.Text = "本场考试已结束";
                     MaskSub.Text = "监考教师已收卷，你的作答以服务端记录为准";
                     Mask.Visibility = Visibility.Visible;
                 }
+                EnsureMonitorTimers();
             }
             catch { /* 网络抖动，继续轮询 */ }
         }
@@ -192,6 +203,7 @@ namespace ExamSystem.Client
             try
             {
                 var st = await Task.Run(() => _api.GetState());
+                ApplyCheatMonitorState(st);
                 if (ClientApi.B(st, "locked"))
                 {
                     ApplyViolationLock(st);
@@ -268,13 +280,14 @@ namespace ExamSystem.Client
                 _loaded = true;
                 _paused = false;
                 _knownUsb = RemovableDrives();
-                _devices.Start();
                 _tick.Start();
                 _heartbeat.Start();
                 _poll.Start();
+                EnsureMonitorTimers();
                 UpdateTimerText();
                 TxtStatus.Text = "试卷已加载，作答自动保存";
                 TxtLocal.Text = "本机缓存：" + CacheKey;
+                if (_monitorEnabled) CheckActivityAsync();
 
                 foreach (var qid in needPush) _dirty.Add(qid);
                 if (needPush.Count > 0)
@@ -921,7 +934,7 @@ namespace ExamSystem.Client
 
         private void OnWindowDeactivated()
         {
-            if (!_loaded || _submitted || _locked || _capturing) return;
+            if (!_monitorEnabled || !_loaded || _submitted || _locked || _capturing) return;
             var type = DetectForegroundAnomaly();
             if (type == null) return;
             var detail = type + " " + DateTime.Now.ToString("HH:mm:ss");
@@ -976,9 +989,59 @@ namespace ExamSystem.Client
             return set;
         }
 
+        /// <summary>服务端监考页开关：关闭后停止浏览器、文档、USB、远程、通讯、虚拟机监控。</summary>
+        private void ApplyCheatMonitorState(Dictionary<string, object> state)
+        {
+            bool enabled = ClientApi.B(state, "cheatMonitor", true);
+            if (enabled == _monitorEnabled) return;
+            _monitorEnabled = enabled;
+            if (enabled)
+            {
+                _reportedActivities.Clear();
+                _knownUsb = RemovableDrives();
+            }
+            EnsureMonitorTimers();
+            if (enabled && _loaded && !_submitted && !_paused && !_locked) CheckActivityAsync();
+        }
+
+        private void EnsureMonitorTimers()
+        {
+            bool shouldRun = _monitorEnabled && _loaded && !_submitted && !_paused && !_locked && _poll.IsEnabled;
+            if (shouldRun)
+            {
+                if (!_activities.IsEnabled) _activities.Start();
+                if (!_devices.IsEnabled) _devices.Start();
+            }
+            else
+            {
+                if (_activities.IsEnabled) _activities.Stop();
+                if (_devices.IsEnabled) _devices.Stop();
+            }
+        }
+
+        private async void CheckActivityAsync()
+        {
+            if (!_monitorEnabled || !_loaded || _submitted || _paused || _locked || _capturing || _scanning) return;
+            _scanning = true;
+            try
+            {
+                var hits = await Task.Run(() => ActivityMonitor.Detect());
+                if (!_monitorEnabled || !_loaded || _submitted || _paused || _locked || _capturing) return;
+                foreach (var hit in hits)
+                {
+                    if (string.IsNullOrWhiteSpace(hit.Signature)) continue;
+                    if (!_reportedActivities.Add(hit.Signature)) continue;
+                    StartViolationCapture(hit.Type, hit.Detail);
+                    break;
+                }
+            }
+            catch (Exception ex) { Dbg("环境监控失败: " + ex.Message); }
+            finally { _scanning = false; }
+        }
+
         private void CheckUsb()
         {
-            if (!_loaded || _submitted || _locked || _capturing) return;
+            if (!_monitorEnabled || !_loaded || _submitted || _locked || _capturing) return;
             var now = RemovableDrives();
             foreach (var d in now)
             {
@@ -994,7 +1057,7 @@ namespace ExamSystem.Client
 
         private async void StartViolationCapture(string type, string detail)
         {
-            if (_capturing || _locked || _submitted || !_loaded) return;
+            if (!_monitorEnabled || _capturing || _locked || _submitted || !_loaded) return;
             _capturing = true;
             TxtStatus.Text = "检测到异常：" + type + "，正在取证";
             var shots = new List<object>();
@@ -1004,6 +1067,11 @@ namespace ExamSystem.Client
                 {
                     if (i > 1) await Task.Delay(15000);
                     if (_submitted) break;
+                    if (!_monitorEnabled)
+                    {
+                        TxtStatus.Text = "作弊监控已关闭，本次取证未上报";
+                        return;
+                    }
                     string b64 = null;
                     try { b64 = await Task.Run(() => Guard.CaptureBase64()); }
                     catch { }
@@ -1017,12 +1085,26 @@ namespace ExamSystem.Client
                     TxtStatus.Text = "异常取证：已保存截图 " + i + " / 4";
                 }
 
+                if (!_monitorEnabled)
+                {
+                    TxtStatus.Text = "作弊监控已关闭，本次取证未上报";
+                    return;
+                }
+
                 Exception last = null;
+                bool ignored = false;
                 for (int attempt = 0; attempt < 3; attempt++)
                 {
                     try
                     {
                         var res = await Task.Run(() => _api.ReportViolationBatch(type, detail, shots));
+                        if (ClientApi.B(res, "ignored"))
+                        {
+                            ignored = true;
+                            TxtStatus.Text = "作弊监控已关闭，本次异常未记录";
+                            last = null;
+                            break;
+                        }
                         if (ClientApi.B(res, "locked"))
                         {
                             var st = await Task.Run(() => _api.GetState());
@@ -1037,7 +1119,7 @@ namespace ExamSystem.Client
                 {
                     TxtStatus.Text = "异常记录上传失败，截图已存本机；请立即联系监考教师";
                 }
-                else
+                else if (!ignored)
                 {
                     TxtStatus.Text = "异常已记录，等待监考教师处理";
                 }
@@ -1068,6 +1150,15 @@ namespace ExamSystem.Client
             _tick.Stop();
             SetExamLocked(true);
             var reason = ClientApi.S(st, "lockReason");
+            if (reason == "监考教师停考")
+            {
+                ShowMask("监考教师已停考",
+                    "监考教师已暂停你的本次考试。\n等待教师点击“继续”后，系统会自动恢复答题。");
+                UnlockPanel.Visibility = Visibility.Collapsed;
+                PwdUnlock.Password = "";
+                TxtStatus.Text = "已停考，等待监考教师恢复";
+                return;
+            }
             ShowMask("检测到异常，答题已锁定",
                 (string.IsNullOrWhiteSpace(reason) ? "考试期间检测到违规行为。" : "异常：" + reason + "。")
                 + "\n请联系监考教师，由教师输入服务器登录密码解锁后继续答题。");
@@ -1102,6 +1193,7 @@ namespace ExamSystem.Client
                     SetExamLocked(false);
                     ShowMask(false);
                     _tick.Start();
+                    EnsureMonitorTimers();
                 }
                 TxtStatus.Text = "已解锁，可以继续答题";
             }
@@ -1163,6 +1255,8 @@ namespace ExamSystem.Client
             _tick.Stop();
             _heartbeat.Stop();
             _save.Stop();
+            _devices.Stop();
+            _activities.Stop();
             TxtStatus.Text = auto ? "时间到，正在提交…" : "正在提交…";
 
             FlushAsync();

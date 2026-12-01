@@ -4,13 +4,11 @@ using System.Collections.Generic;
 namespace ExamSystem.Server
 {
     /// <summary>
-    /// 归档回看口令校验。公开仓库版本不包含真实口令，部署时通过环境变量
-    /// EXAMSYSTEM_ARCHIVE_PASSWORD 设置；未设置时归档入口不可解锁。
+    /// 归档回看口令校验。密码按用户要求固化在服务器代码中，不读取配置、不提供修改接口。
     /// </summary>
     internal static class ArchiveAccess
     {
-        internal static readonly string Password =
-            Environment.GetEnvironmentVariable("EXAMSYSTEM_ARCHIVE_PASSWORD") ?? "CHANGE_ME";
+        internal const string Password = "1357924680";
 
         private static readonly Dictionary<string, DateTime> _tokens = new Dictionary<string, DateTime>();
         private static readonly object _lock = new object();

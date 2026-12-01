@@ -16,8 +16,14 @@ let EXAM_PROMISE = null;
 let COMPOSE_EXPORT_STATE = { ready: false, submitted: 0, reviewed: 0, reason: '尚未读取考试数据' };
 let MONITOR_ID = 0;
 let MONITOR_NAME = '';
+let MONITOR_STATUS = '';
 let MONITOR_TIMER = null;
 let MONITOR_LAST_ALERT = 0;
+let MONITOR_CHEAT_ON = true;
+let MONITOR_SWITCH_BUSY = false;
+let MONITOR_DATA = [];
+let MONITOR_SEARCH = '';
+const MONITOR_LOCK_BUSY = new Set();
 let EXAM_NOTICE_TIMER = null;
 
 /* 题型：主观作答题已拆为 名词解释 / 简答题 / 论述题 / 解答题 / 计算题 */
@@ -77,8 +83,6 @@ function syncExamActionState() {
   setActionDisabled('#btn-gen-code', !hasSession);
   const hasMonitor = Number(MONITOR_ID || 0) > 0;
   setActionDisabled('#btn-refresh-mon', !hasMonitor);
-  setActionDisabled('#btn-verify', !hasMonitor);
-  setActionDisabled('#btn-clear', !hasMonitor);
 }
 function syncScoreActionState() {
   const hasRows = SCORES_DATA.length > 0 && Number(EXAM.sessionId || CUR_SESSION || 0) > 0;
@@ -237,11 +241,12 @@ async function doLogin() {
 /* ---------- 导航 ---------- */
 function go(page) {
   PAGE = page;
-  if (page !== 'sessions') { stopMonitorPolling(); stopExamNoticePolling(); }
+  if (page !== 'sessions') stopExamNoticePolling();
+  if (page !== 'monitor') stopMonitorPolling();
   $$('.page').forEach(p => p.classList.add('hidden'));
   $('#page-' + page).classList.remove('hidden');
   $$('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.page === page));
-  const names = { overview: '概览', questions: '题库', students: '考生', compose: '试卷', sessions: '考试', review: '阅卷', scores: '成绩', network: '设置' };
+  const names = { overview: '概览', questions: '题库', students: '考生', compose: '试卷', sessions: '考试', monitor: '监考', review: '阅卷', scores: '成绩', network: '设置' };
   $('#crumb').textContent = names[page];
   $('#btn-archive-center').style.visibility = page === 'overview' ? 'visible' : 'hidden';
   if (page === 'overview') loadOverview();
@@ -249,6 +254,7 @@ function go(page) {
   if (page === 'students') { refreshStudentPage(); }
   if (page === 'compose') loadSinglePaper();
   if (page === 'sessions') loadExamPanel();
+  if (page === 'monitor') loadMonitorPage();
   if (page === 'review') loadReview();
   if (page === 'scores') loadScores();
   if (page === 'network') loadNetwork();
@@ -2650,13 +2656,29 @@ async function loadExamPanel() {
     await ensureExam();
     const d = await api('/api/session/list', undefined, 'GET');
     const s = (d.list || [])[0];
-    if (!s) { $('#exam-panel').innerHTML = '<div class="empty">尚未初始化考试</div>'; syncExamActionState(); return; }
+    if (!s) {
+      $('#exam-panel').innerHTML = '<div class="empty">尚未初始化考试</div>';
+      const emptyBar = $('#exam-cheat-bar');
+      if (emptyBar) emptyBar.classList.add('hidden');
+      MONITOR_ID = 0;
+      MONITOR_NAME = '';
+      MONITOR_STATUS = '';
+      stopMonitorPolling();
+      syncExamActionState();
+      return;
+    }
     EXAM.sessionId = Number(s.Id);
     EXAM.sessionName = s.Name || '';
     EXAM.sessionStatus = s.Status || '';
     EXAM.students = Number(s.Students || 0);
     EXAM.submitted = Number(s.Submitted || 0);
     CUR_SESSION = EXAM.sessionId;
+    if (!MONITOR_SWITCH_BUSY) {
+      const cheatVal = s.CheatMonitorEnabled;
+      MONITOR_CHEAT_ON = !(cheatVal === false || Number(cheatVal) === 0);
+    }
+    const examCheatBar = $('#exam-cheat-bar');
+    if (examCheatBar) examCheatBar.classList.remove('hidden');
     syncExamActionState();
     $('#exam-panel').innerHTML = `<div style="display:grid;grid-template-columns:120px 1fr;gap:10px 18px;align-items:baseline;padding:4px 2px 14px">
       <span class="hint">本次考试</span><span><b style="font-size:16px">${esc(s.Name)}</b>　${statusBadge(s.Status)}</span>
@@ -2668,10 +2690,7 @@ async function loadExamPanel() {
       ${s.ReviewArchiveAt ? `<span class="hint">评阅完成</span><span>${esc(s.ReviewArchiveAt)}　<span class="badge ok">已保存</span></span>` : ''}
     </div>
     <div class="btn-row" style="border-top:1px solid #f0f1f3;padding-top:12px">${examActions(s)}</div>`;
-    $('#monitor-card').classList.add('hidden');
-    MONITOR_ID = 0;
-    MONITOR_NAME = '';
-    stopMonitorPolling();
+    renderCheatMonitorSwitch();
     syncExamActionState();
     if (window.__examRefresh) { clearTimeout(window.__examRefresh); window.__examRefresh = null; }
     startExamNoticePolling(s.Id);
@@ -2766,18 +2785,41 @@ async function restartSession(id) {
     await loadExamPanel();
   } catch (e) { toast('重新准备失败：' + e.message); }
 }
-async function monitor(id, name) {
+async function loadMonitorPage() {
+  try {
+    const d = await api('/api/overview', undefined, 'GET');
+    applyExam(d);
+    const s = d.currentSession || {};
+    const sid = Number(s.Id || 0);
+    if (MONITOR_ID !== sid) MONITOR_LAST_ALERT = 0;
+    MONITOR_ID = sid;
+    MONITOR_NAME = s.Name || '';
+    MONITOR_STATUS = s.Status || '';
+    $('#mon-title').textContent = sid ? MONITOR_NAME : '尚未初始化考试';
+    syncExamActionState();
+    if (!sid) {
+      MONITOR_DATA = [];
+      renderMonitorTable();
+      stopMonitorPolling();
+      return;
+    }
+    if (PAGE !== 'monitor') return;
+    await loadMonitor();
+    startMonitorPolling();
+  } catch (e) {
+    toast('读取监考数据失败：' + e.message, 3500);
+  }
+}
+
+/* 考试页的“监考”按钮：切到左侧独立监考页 */
+function monitor(id, name) {
+  id = Number(id || 0);
+  if (!id) return;
   if (MONITOR_ID !== id) MONITOR_LAST_ALERT = 0;
   MONITOR_ID = id;
   MONITOR_NAME = name || '';
   CUR_SESSION = id;
-  $('#mon-title').textContent = (name || '') + '（#' + id + '）';
-  $('#monitor-card').classList.remove('hidden');
-  syncExamActionState();
-  $('#verify-box').innerHTML = '';
-  await loadMonitor();
-  $('#monitor-card').scrollIntoView({ behavior: 'smooth' });
-  startMonitorPolling();
+  go('monitor');
 }
 
 function startMonitorPolling() {
@@ -2787,6 +2829,50 @@ function startMonitorPolling() {
 
 function stopMonitorPolling() {
   if (MONITOR_TIMER) { clearInterval(MONITOR_TIMER); MONITOR_TIMER = null; }
+}
+
+function paintCheatSwitch(btn, text, bar, desc) {
+  if (btn) {
+    btn.classList.toggle('on', MONITOR_CHEAT_ON);
+    btn.setAttribute('aria-pressed', MONITOR_CHEAT_ON ? 'true' : 'false');
+    btn.disabled = MONITOR_SWITCH_BUSY;
+    btn.title = MONITOR_CHEAT_ON
+      ? '已开启：检测浏览器、文档、USB、远程控制、通讯软件和虚拟机'
+      : '已关闭：不启动上述环境检测，也不自动锁定答题';
+  }
+  if (bar) bar.classList.toggle('off', !MONITOR_CHEAT_ON);
+  if (desc) desc.textContent = MONITOR_CHEAT_ON
+    ? '浏览器、文档、USB、远程控制、通讯软件、虚拟机检测'
+    : '本场环境检测已停止，不会因上述行为自动锁定';
+  if (text) {
+    text.textContent = MONITOR_SWITCH_BUSY ? '处理中' : (MONITOR_CHEAT_ON ? '已开启' : '已关闭');
+    text.className = 'monitor-switch-text' + (MONITOR_SWITCH_BUSY ? ' busy' : (MONITOR_CHEAT_ON ? ' on' : ' off'));
+  }
+}
+
+function renderCheatMonitorSwitch() {
+  paintCheatSwitch($('#btn-cheat-monitor'), $('#cheat-monitor-text'), $('#monitor-cheat-bar'), $('#cheat-monitor-desc'));
+  paintCheatSwitch($('#btn-exam-cheat-monitor'), $('#exam-cheat-monitor-text'), $('#exam-cheat-bar'), $('#exam-cheat-monitor-desc'));
+}
+
+async function toggleCheatMonitor(sessionId) {
+  const targetId = Number(sessionId || MONITOR_ID || EXAM.sessionId || 0);
+  if (!targetId) { toast('请先打开一场考试'); return; }
+  if (MONITOR_SWITCH_BUSY) return;
+  const next = !MONITOR_CHEAT_ON;
+  if (!next && !confirm('关闭本场作弊监控？\n关闭后考试端不再检测浏览器、文档、USB、远程控制、通讯软件和虚拟机，也不会因此自动锁定答题。\n中途退出和登录别人账号仍会记录。')) return;
+  MONITOR_SWITCH_BUSY = true;
+  renderCheatMonitorSwitch();
+  try {
+    const d = await api('/api/session/cheat-monitor', { sessionId: targetId, enabled: next });
+    MONITOR_CHEAT_ON = d.cheatMonitor !== false;
+    toast(d.msg || (MONITOR_CHEAT_ON ? '作弊监控已开启' : '作弊监控已关闭'), 3500);
+  } catch (e) {
+    toast('切换作弊监控失败：' + e.message);
+  } finally {
+    MONITOR_SWITCH_BUSY = false;
+    renderCheatMonitorSwitch();
+  }
 }
 
 function startExamNoticePolling(sessionId) {
@@ -2831,12 +2917,116 @@ async function loadMonitor(silent) {
 }
 
 function renderMonitor(d) {
-  const rows = (d.list || []).map(s => `<tr>
-    <td>${esc(s.Code)}</td><td>${esc(s.Name)}</td><td>${esc(s.Major || '')}</td><td>${esc(s.ClassName || '')}</td>
-    <td>${Number(s.Absent) ? '<span class="badge bad">缺考</span>' : (s.Submitted ? '<span class="badge ok">已交卷</span>' : (s.LastSeen ? '<span class="badge warn">作答中</span>' : '<span class="badge">未接入</span>'))}${Number(s.Locked) ? ' <span class="badge bad">已锁定</span>' : ''}</td>
-    <td>${s.Answered}</td><td>${s.Violations}</td><td>${fmtScore(s.TotalScore)}</td>
-    <td class="hint">${esc(s.LastSeen || '—')}</td></tr>`).join('');
-  $('#monitor-list').innerHTML = `<table><thead><tr><th>学号</th><th>姓名</th><th>专业</th><th>班级</th><th>状态</th><th>已答题数</th><th>违规记录</th><th>得分</th><th>最后心跳</th></tr></thead><tbody>${rows}</tbody></table>`;
+  if (!MONITOR_SWITCH_BUSY) {
+    MONITOR_CHEAT_ON = d && d.cheatMonitor === false ? false : true;
+    renderCheatMonitorSwitch();
+  }
+  const s = (d && d.session) || {};
+  MONITOR_STATUS = String(s.Status || '');
+  MONITOR_DATA = (d && d.list) || [];
+  renderMonitorTable();
+}
+
+function onMonitorSearch(value) {
+  MONITOR_SEARCH = String(value || '');
+  renderMonitorTable();
+}
+
+function monitorStudentKind(s) {
+  if (Number(s.CheatCount || 0) > 0) return 'cheat';
+  if (Number(s.AnomalyCount || 0) > 0) return 'anomaly';
+  if (!Number(s.Submitted || 0) && !s.LastSeen) return 'unlogged';
+  return 'normal';
+}
+
+function monitorAttentionAt(s) {
+  const cheat = String(s.FirstCheatAt || '');
+  const anomaly = String(s.FirstAnomalyAt || '');
+  if (cheat && anomaly) return cheat < anomaly ? cheat : anomaly;
+  if (cheat) return cheat;
+  if (anomaly) return anomaly;
+  if (monitorStudentKind(s) === 'unlogged') return String(s.JoinedAt || '0000');
+  return '9999';
+}
+
+function monitorCodeCompare(a, b) {
+  return String(a.Code || '').localeCompare(String(b.Code || ''), 'zh-CN', { numeric: true, sensitivity: 'base' });
+}
+
+function sortMonitorRows(list) {
+  const flagged = [];
+  const normal = [];
+  const rank = { cheat: 0, anomaly: 1, unlogged: 2, normal: 3 };
+  for (const s of list || []) (monitorStudentKind(s) === 'normal' ? normal : flagged).push(s);
+  flagged.sort((a, b) => {
+    const ta = monitorAttentionAt(a), tb = monitorAttentionAt(b);
+    if (ta !== tb) return ta < tb ? -1 : 1;
+    const ra = rank[monitorStudentKind(a)], rb = rank[monitorStudentKind(b)];
+    return ra - rb || monitorCodeCompare(a, b);
+  });
+  normal.sort(monitorCodeCompare);
+  return flagged.concat(normal);
+}
+
+function renderMonitorTable() {
+  const all = MONITOR_DATA || [];
+  const q = String(MONITOR_SEARCH || '').trim().toLowerCase();
+  const filtered = q ? all.filter(s =>
+    String(s.Code || '').toLowerCase().includes(q) ||
+    String(s.Name || '').toLowerCase().includes(q)
+  ) : all;
+  const list = sortMonitorRows(filtered);
+  const canToggle = MONITOR_STATUS === 'running' || MONITOR_STATUS === 'paused';
+  const rows = list.map(s => {
+    const id = Number(s.StudentId || 0);
+    const locked = Number(s.Locked) > 0;
+    const busy = MONITOR_LOCK_BUSY.has(id);
+    const kind = monitorStudentKind(s);
+    const rowCls = 'mon-' + kind;
+    let state = Number(s.Absent) ? '<span class="badge bad">缺考</span>'
+      : (s.Submitted ? '<span class="badge ok">已交卷</span>'
+      : (s.LastSeen ? '<span class="badge warn">作答中</span>' : '<span class="badge">未登录</span>'));
+    if (locked) {
+      const manual = String(s.LockReason || '') === '监考教师停考';
+      state += ' <span class="badge bad">' + (manual ? '已停考' : '已锁定') + '</span>';
+    }
+    let op = '<span class="hint">—</span>';
+    if (canToggle && id) {
+      const label = busy ? '处理中' : (locked ? '继续' : '停考');
+      const cls = locked ? 'primary' : 'danger';
+      const title = locked ? '解除锁定，恢复该生答题' : '锁定该生客户端，暂停答题';
+      op = `<button class="btn mini ${cls}" ${busy ? 'disabled' : ''} title="${title}" onclick="setStudentLock(${id},${locked ? 0 : 1})">${label}</button>`;
+    }
+    return `<tr class="${rowCls}">
+      <td>${esc(s.Code)}</td><td>${esc(s.Name)}</td><td>${esc(s.Major || '')}</td><td>${esc(s.ClassName || '')}</td>
+      <td>${state}</td>
+      <td>${s.Answered}</td><td>${s.Violations}</td><td>${fmtScore(s.TotalScore)}</td>
+      <td class="hint">${esc(s.LastSeen || '—')}</td><td>${op}</td></tr>`;
+  }).join('');
+  const countEl = $('#monitor-count');
+  if (countEl) countEl.textContent = all.length ? (q ? `显示 ${list.length}/${all.length} 人` : `共 ${all.length} 人`) : '';
+  const empty = q ? '没有匹配的学号或姓名' : '暂无参加考试的学生';
+  $('#monitor-list').innerHTML = `<table><thead><tr><th>学号</th><th>姓名</th><th>专业</th><th>班级</th><th>状态</th><th>已答题数</th><th>违规记录</th><th>得分</th><th>最后心跳</th><th>操作</th></tr></thead><tbody>${rows || `<tr><td colspan="10" class="empty">${empty}</td></tr>`}</tbody></table>`;
+}
+
+async function setStudentLock(studentId, locked) {
+  studentId = Number(studentId || 0);
+  if (!MONITOR_ID || !studentId || MONITOR_LOCK_BUSY.has(studentId)) return;
+  const row = (MONITOR_DATA || []).find(s => Number(s.StudentId || 0) === studentId);
+  const who = row ? `${row.Code || ''} ${row.Name || ''}`.trim() : '该考生';
+  if (locked && !confirm(`确定对 ${who} 停考？\n停考后该生客户端会立即锁定，必须由你点击“继续”才能恢复答题。`)) return;
+  MONITOR_LOCK_BUSY.add(studentId);
+  renderMonitorTable();
+  try {
+    const d = await api('/api/session/student-lock', { sessionId: MONITOR_ID, studentId, locked: locked ? 1 : 0 });
+    toast(d.msg || (locked ? '已停考并锁定客户端' : '已恢复该生答题'), 3000);
+    await loadMonitor(true);
+  } catch (e) {
+    toast((locked ? '停考失败：' : '继续失败：') + e.message);
+  } finally {
+    MONITOR_LOCK_BUSY.delete(studentId);
+    renderMonitorTable();
+  }
 }
 
 async function processMonitorAlerts(alerts) {
@@ -2890,27 +3080,6 @@ function playMonitorBeep() {
     if (ctx.state === 'suspended') ctx.resume();
     setTimeout(() => { try { ctx.close(); } catch (e) { } }, 900);
   } catch (e) { }
-}
-async function doVerify() {
-  if (!MONITOR_ID) return;
-  try {
-    const d = await api('/api/session/verify?sessionId=' + CUR_SESSION, undefined, 'GET');
-    const ex = (d.exceptions || []).map(e => `<tr><td>${esc(e.code)}</td><td>${esc(e.name)}</td><td>${e.dbAnswered}</td><td>${e.archiveAnswered}</td><td>${e.clientAnswered == null ? '未回传' : e.clientAnswered}</td><td class="wrap">${esc((e.issues || []).join('；'))}</td></tr>`).join('');
-    $('#verify-box').innerHTML = `<div class="check ${d.pass === d.total ? 'ok' : 'bad'}"><span class="st">${d.pass === d.total ? '通过' : '异常'}</span>
-      <span>三方校验 ${d.pass}/${d.total} 人一致${d.exceptions.length ? '，异常 ' + d.exceptions.length + ' 人' : ''}</span></div>
-      ${ex ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>学号</th><th>姓名</th><th>主库</th><th>数据保存</th><th>考试端</th><th>问题</th></tr></thead><tbody>${ex}</tbody></table></div>` : ''}`;
-  } catch (e) { toast(e.message); }
-}
-async function doClear() {
-  if (!MONITOR_ID) return;
-  if (!confirm('下发清除？考试端删除本场缓存，服务端保留考试数据。')) return;
-  try {
-    const d = await api('/api/session/clear', { sessionId: CUR_SESSION });
-    toast('已下发，待考试端回执（' + d.tasks + ' 台）');
-    const st = await api('/api/session/clearstatus?sessionId=' + CUR_SESSION, undefined, 'GET');
-    $('#verify-box').innerHTML += `<div class="hint" style="margin-top:12px">清除回执：` +
-      (st.summary || []).map(x => `${x.Status} ${x.n}`).join('，') + '</div>';
-  } catch (e) { toast(e.message); }
 }
 
 /* ---------- 阅卷 ---------- */
@@ -3517,12 +3686,57 @@ const RESET_SCOPES = {
 function renderResetPanel() {
   const box = $('#reset-list');
   if (!box) return;
-  box.innerHTML = Object.entries(RESET_SCOPES).map(([scope, info]) => `<div class="reset-row">
+  box.innerHTML = `<div class="hint" style="margin-bottom:10px">所有重置操作都必须先验证服务器登录密码，验证通过后才会执行。</div>`
+    + Object.entries(RESET_SCOPES).map(([scope, info]) => `<div class="reset-row">
     <div class="reset-row-main"><b>${info.title}</b><span class="hint">${info.desc}</span></div>
     <button class="btn ${scope === 'all' ? 'danger' : ''}" data-reset-scope="${scope}">${scope === 'all' ? '全部重置' : '重置'}</button>
   </div>`).join('');
   box.querySelectorAll('[data-reset-scope]').forEach(btn => {
     btn.onclick = () => doResetScope(btn.dataset.resetScope);
+  });
+}
+
+function askServerPassword(title, desc) {
+  return new Promise(resolve => {
+    showModal('验证服务器登录密码', `<div class="hint" style="line-height:1.7;margin-bottom:12px">
+      <b>${esc(title)}</b><br>${esc(desc)}<br>请输入当前服务器登录密码后继续，密码不正确不会执行重置。
+    </div>
+    <div class="field"><label>服务器登录密码</label>
+      <input id="reset-auth-pwd" type="password" autocomplete="current-password" placeholder="请输入服务器登录密码">
+    </div>
+    <div id="reset-auth-msg" class="login-msg"></div>
+    <div style="text-align:right;margin-top:16px">
+      <button type="button" class="btn" id="reset-auth-cancel">取消</button>
+      <button type="button" class="btn danger" id="reset-auth-ok">验证并重置</button>
+    </div>`);
+    const pwd = $('#reset-auth-pwd');
+    const closeBtn = $('#modal-close');
+    const oldClose = closeBtn.onclick;
+    let done = false;
+    function finish(value) {
+      if (done) return;
+      done = true;
+      closeBtn.onclick = oldClose;
+      closeModal();
+      resolve(value);
+    }
+    closeBtn.onclick = () => finish('');
+    $('#reset-auth-cancel').onclick = () => finish('');
+    const submit = () => {
+      const value = pwd.value.trim();
+      if (!value) {
+        $('#reset-auth-msg').textContent = '请输入服务器登录密码';
+        pwd.focus();
+        return;
+      }
+      finish(value);
+    };
+    $('#reset-auth-ok').onclick = submit;
+    pwd.onkeydown = e => {
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+      else if (e.key === 'Escape') finish('');
+    };
+    setTimeout(() => pwd.focus(), 0);
   });
 }
 
@@ -3535,8 +3749,10 @@ async function doResetScope(scope) {
   } else if (!confirm(`确定${info.title}？此操作不可恢复。`)) {
     return;
   }
+  const pwd = await askServerPassword(info.title, info.desc);
+  if (!pwd) { toast('已取消重置'); return; }
   try {
-    const d = await api('/api/system/reset', { scope });
+    const d = await api('/api/system/reset', { scope, pwd });
     EXAM_PROMISE = null;
     CUR_SESSION = 0; CUR_PAPER = 0; CUR_SESSION_PAPER = 0;
     EXAM = { paperId: 0, sessionId: 0, paperName: '', sessionName: '', paperStatus: '', sessionStatus: '', students: 0, submitted: 0 };
@@ -3618,9 +3834,9 @@ function init() {
   $('#btn-export-paper').onclick = () => openPaperExportDialog();
   $('#btn-refresh-exam').onclick = loadExamPanel;
   $('#btn-gen-code').onclick = () => genCode(EXAM.sessionId);
-  $('#btn-refresh-mon').onclick = () => monitor(EXAM.sessionId, $('#mon-title').textContent.replace('（#' + CUR_SESSION + '）', ''));
-  $('#btn-verify').onclick = doVerify;
-  $('#btn-clear').onclick = doClear;
+  $('#btn-refresh-mon').onclick = () => loadMonitorPage();
+  const monitorSearch = $('#monitor-search');
+  if (monitorSearch) monitorSearch.addEventListener('input', e => onMonitorSearch(e.target.value));
   $('#btn-score-search').onclick = renderScoresTable;
   const scoreSearch = $('#score-search');
   if (scoreSearch) {
