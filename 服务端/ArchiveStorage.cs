@@ -89,7 +89,8 @@ namespace ExamSystem.Server
                         { "Name", entry.Name },
                         { "Size", entry.Size < 0 ? (bytes == null ? 0 : bytes.Length) : entry.Size },
                         { "Modified", entry.DateTime.ToString("yyyy-MM-dd HH:mm:ss") },
-                        { "Preview", bytes != null && LooksText(bytes) }
+                        { "Preview", bytes != null && LooksText(bytes) },
+                        { "Image", ImageKind(bytes) }
                     });
                     if (list.Count >= limit) break;
                 }
@@ -119,6 +120,29 @@ namespace ExamSystem.Server
                 if (data[i] == 0) return false;
             }
             return true;
+        }
+
+        /// <summary>按文件头识别图片，用于归档截图的在线预览；不是图片返回空字符串。</summary>
+        internal static string ImageKind(byte[] data)
+        {
+            if (data == null || data.Length < 4) return "";
+            if (data.Length >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47) return "png";
+            if (data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) return "jpeg";
+            if (data[0] == 0x47 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x38) return "gif";
+            if (data[0] == 0x42 && data[1] == 0x4D) return "bmp";
+            return "";
+        }
+
+        internal static string ImageMime(byte[] data)
+        {
+            switch (ImageKind(data))
+            {
+                case "png": return "image/png";
+                case "jpeg": return "image/jpeg";
+                case "gif": return "image/gif";
+                case "bmp": return "image/bmp";
+                default: return "";
+            }
         }
     }
 

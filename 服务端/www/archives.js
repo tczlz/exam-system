@@ -12,7 +12,7 @@
     }
   } catch (e) { TOKEN = ''; }
 
-  var state = { sessions: [], detail: null, selected: 0, keyword: '' };
+  var state = { sessions: [], detail: null, selected: 0, keyword: '', shotCode: null, shotGroups: [] };
   var $ = function (id) { return document.getElementById(id); };
   var listEl = $('arc-list'), detailEl = $('arc-detail'), emptyEl = $('arc-empty');
   var summaryEl = $('arc-summary'), countEl = $('arc-count');
@@ -40,6 +40,72 @@
     emptyEl.classList.remove('hidden');
     emptyEl.innerHTML = '<div class="big">!</div>' + esc(msg);
     detailEl.classList.add('hidden');
+  }
+  function archiveImageUrl(kind, path) {
+    return '/api/archive/image?sessionId=' + encodeURIComponent(state.selected) +
+      '&kind=' + encodeURIComponent(kind) + '&path=' + encodeURIComponent(path) +
+      '&token=' + encodeURIComponent(TOKEN) + '&atoken=' + encodeURIComponent(ATOKEN);
+  }
+  function shotStudentCode(title) {
+    var parts = String(title || '').split(/[\\/]/);
+    for (var i = parts.length - 2; i >= 0; i--) {
+      if (/^[0-9]{4,}$/.test(parts[i])) return parts[i];
+    }
+    return '';
+  }
+  function shotCaption(f) {
+    var title = String(f.title || f.Title || f.Name || '');
+    var file = title.split(/[\\/]/).pop() || ('截图 ' + f.Name);
+    var m = file.match(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_([0-9]+)/);
+    if (m) return m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ':' + m[6] + ' · 第' + Number(m[7]) + '张';
+    return file;
+  }
+  function buildShotGroups(shots, records) {
+    var names = {};
+    (records || []).forEach(function (r) {
+      var code = String(r.Code || '');
+      if (code && r.Name) names[code] = String(r.Name);
+    });
+    var map = {}, groups = [];
+    (shots || []).forEach(function (x) {
+      var code = shotStudentCode(x.title);
+      if (!map[code]) {
+        map[code] = { code: code, name: names[code] || '', shots: [] };
+        groups.push(map[code]);
+      }
+      map[code].shots.push(x);
+    });
+    groups.sort(function (a, b) {
+      if (!a.code) return 1;
+      if (!b.code) return -1;
+      return a.code.localeCompare(b.code, 'zh-CN');
+    });
+    return groups;
+  }
+  function shotAreaHtml() {
+    var groups = state.shotGroups || [];
+    if (!groups.length) {
+      return '<div class="arc-empty" style="margin:20px 0;font-size:12px">本场次独立备份中没有截图文件</div>';
+    }
+    var g = groups.filter(function (x) { return x.code === state.shotCode; })[0] || groups[0];
+    var tabs = '';
+    if (groups.length > 1) {
+      tabs = '<div class="arc-shot-tabs">' + groups.map(function (x) {
+        var active = x.code === g.code ? ' active' : '';
+        return '<button type="button" class="arc-shot-tab' + active + '" data-shot-student="' + esc(x.code) + '">' +
+          '<b>' + esc(x.code || '未识别考生') + '</b><span>' + esc(x.name || '—') + ' · ' + x.shots.length + ' 张</span></button>';
+      }).join('') + '</div>';
+    }
+    var head = '<div class="arc-shot-group-head"><b>' + esc(g.code || '未识别考生') + '</b>' +
+      (g.name ? '<span>' + esc(g.name) + '</span>' : '') +
+      '<em>' + g.shots.length + ' 张</em></div>';
+    var grid = '<div class="arc-shots">' + g.shots.map(function (x) {
+      return '<button type="button" class="arc-shot" data-shot="1" data-kind="' + esc(x.kind) +
+        '" data-name="' + esc(x.name) + '" data-title="' + esc(x.title) + '" title="' + esc(x.title) + '">' +
+        '<img loading="lazy" src="' + esc(archiveImageUrl(x.kind, x.name)) + '" alt="">' +
+        '<div class="cap">' + esc(shotCaption(x)) + '<small>' + size(x.size) + '</small></div></button>';
+    }).join('') + '</div>';
+    return tabs + head + grid;
   }
 
   async function api(path, options) {
@@ -96,6 +162,27 @@
       '<br>考试归档：<b>' + esc(s.ExamArchiveAt || '未归档') + '</b>　阅卷归档：<b>' + esc(s.ReviewArchiveAt || '未归档') + '</b>' +
       '<br>共 ' + records.length + ' 条考生归档记录，' + backups.length + ' 份独立备份。所有文件只读，不会修改原始归档。</div></div>';
 
+    var shots = [], seenShots = {};
+    backups.forEach(function (b) {
+      var kind = b.KindKey || (b.Kind === '阅卷归档' ? 'review' : 'exam');
+      (b.Files || []).forEach(function (f) {
+        if (!f.Image) return;
+        var title = String(f.Title || '');
+        if (title && title.indexOf('违规截屏') < 0 && title.indexOf('登录截图') < 0) return;
+        var key = title + '|' + Number(f.Size || 0);
+        if (seenShots[key]) return;
+        seenShots[key] = 1;
+        shots.push({ kind: kind, name: f.Name, title: title || f.Name, size: f.Size });
+      });
+    });
+    state.shotGroups = buildShotGroups(shots, records);
+    if (state.shotCode === null || !state.shotGroups.some(function (g) { return g.code === state.shotCode; })) {
+      state.shotCode = state.shotGroups.length ? state.shotGroups[0].code : '';
+    }
+    html += '<div class="arc-section-title">考试截图 <span class="line"></span>' +
+      (shots.length ? '<small>' + state.shotGroups.length + ' 位考生 · ' + shots.length + ' 张</small>' : '') +
+      '</div><div id="arc-shot-area">' + shotAreaHtml() + '</div>';
+
     html += '<div class="arc-section-title">考生归档 <span class="line"></span></div>';
     if (!records.length) {
       html += '<div class="arc-empty" style="margin:26px 0;font-size:12px">本场次没有考生归档记录</div>';
@@ -124,14 +211,21 @@
       html += '<div class="arc-empty" style="margin:26px 0;font-size:12px">暂无独立备份</div>';
     } else {
       html += backups.map(function (b) {
+        var kindKey = b.KindKey || (b.Kind === '阅卷归档' ? 'review' : 'exam');
         var files = (b.Files || []).map(function (f) {
           var actions = '';
+          var title = f.Title || f.Name;
+          if (f.Image) actions += '<button type="button" data-shot="1" data-kind="' + esc(kindKey) +
+            '" data-name="' + esc(f.Name) + '" data-title="' + esc(title) + '">查看图片</button>';
           if (f.Preview) actions += '<button type="button" data-backup-preview="' + s.Id + '" data-kind="' +
-            (b.Kind === '阅卷归档' ? 'review' : 'exam') + '" data-path="' + esc(f.Name) + '">查看</button>';
-          actions += '<button type="button" data-backup="' + s.Id + '" data-kind="' + (b.Kind === '阅卷归档' ? 'review' : 'exam') +
+            kindKey + '" data-path="' + esc(f.Name) + '">查看</button>';
+          actions += '<button type="button" data-backup="' + s.Id + '" data-kind="' + kindKey +
             '" data-path="' + esc(f.Name) + '">下载</button>';
-          return '<div class="bfile"><span class="n" title="' + esc(f.Name) + '">' + esc(f.Name) +
-            ' <span style="color:#98a2b3">(' + size(f.Size) + ')</span></span><span>' + actions + '</span></div>';
+          var label = f.Label ? '<span class="flabel">' + esc(f.Label) + '</span>'
+            : (f.Image ? '<span class="flabel">截图</span>' : '');
+          var display = f.FileName || f.Title || f.Name;
+          return '<div class="bfile"><span class="n" title="' + esc(title) + '">' + esc(display) +
+            ' ' + label + ' <span style="color:#98a2b3">(' + size(f.Size) + ')</span></span><span>' + actions + '</span></div>';
         }).join('');
         return '<div class="arc-backup"><div class="bhead">' + esc(b.Kind) + '<span>' +
           (b.Exists ? (b.Files || []).length + ' 个文件' : '目录缺失') + '</span></div>' +
@@ -148,6 +242,8 @@
 
   async function selectSession(id) {
     state.selected = Number(id);
+    state.shotCode = null;
+    state.shotGroups = [];
     renderList();
     detailEl.classList.add('hidden');
     emptyEl.classList.remove('hidden');
@@ -231,6 +327,12 @@
     }
   }
 
+  function previewArchiveImage(kind, path, title) {
+    modalTitle.textContent = title || '归档截图';
+    previewEl.innerHTML = '<img class="arc-img" alt="" src="' + esc(archiveImageUrl(kind, path)) + '">';
+    modal.classList.add('show');
+  }
+
   listEl.addEventListener('click', function (e) {
     var b = e.target.closest('.arc-session');
     if (b) selectSession(b.getAttribute('data-session'));
@@ -238,8 +340,15 @@
   detailEl.addEventListener('click', function (e) {
     var b = e.target.closest('button');
     if (!b) return;
+    if (b.hasAttribute('data-shot-student')) {
+      state.shotCode = b.getAttribute('data-shot-student');
+      var area = $('arc-shot-area');
+      if (area) area.innerHTML = shotAreaHtml();
+      return;
+    }
     if (b.hasAttribute('data-preview')) previewRecord(b.getAttribute('data-preview'), b.getAttribute('data-name'));
     else if (b.hasAttribute('data-download')) downloadRecord(b.getAttribute('data-download'), b.getAttribute('data-name'));
+    else if (b.hasAttribute('data-shot')) previewArchiveImage(b.getAttribute('data-kind'), b.getAttribute('data-name'), b.getAttribute('data-title'));
     else if (b.hasAttribute('data-backup-preview')) previewBackup(b.getAttribute('data-backup-preview'), b.getAttribute('data-kind'), b.getAttribute('data-path'));
     else if (b.hasAttribute('data-backup')) downloadBackup(b.getAttribute('data-backup'), b.getAttribute('data-kind'), b.getAttribute('data-path'));
   });

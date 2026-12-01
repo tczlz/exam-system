@@ -345,6 +345,41 @@ td.wrap{white-space:normal;max-width:420px}
 .blank-row input.blk-text{flex:1;border:1px solid var(--line);border-radius:8px;padding:7px 9px;font-size:13px}
 .blank-row label.chk{display:flex;align-items:center;gap:4px;font-size:12px;color:#374151;flex:none}
 
+/* 监考系统消息 */
+.monitor-msg-btn{position:relative;display:inline-flex;align-items:center;gap:6px}
+.monitor-msg-count{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#d92d20;color:#fff;font-size:11px;line-height:18px;font-weight:700}
+.monitor-msg-summary{color:#475467;font-size:13px;margin-bottom:2px}
+.monitor-msg-list{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.monitor-msg-item{border:1px solid #e4e7ec;border-left:3px solid #f04438;border-radius:8px;padding:10px 12px;background:#fff}
+.monitor-msg-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:14px;color:#101828}
+.monitor-msg-head span{color:#667085;font-size:12px;flex:none}
+.monitor-msg-type{margin-top:4px;color:#b42318;font-size:13px;font-weight:600}
+.monitor-msg-detail{margin-top:3px;color:#475467;font-size:13px;line-height:1.6;word-break:break-all}
+.monitor-msg-actions{display:flex;justify-content:flex-end;margin-top:16px}
+
+/* 监考异常明细 */
+.mon-link{color:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.mon-link:hover{text-decoration-thickness:2px}
+.mon-behavior-summary{color:#475467;font-size:13px;margin-bottom:12px}
+.mon-behavior-list{display:flex;flex-direction:column;gap:10px}
+.mon-behavior-row{border:1px solid #e4e7ec;border-left:3px solid #f04438;border-radius:8px;padding:11px 13px;background:#fff;cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.mon-behavior-row:hover{border-color:#f04438;box-shadow:0 2px 8px rgba(16,24,40,.08)}
+.mon-behavior-row:focus{outline:2px solid #2f7ff0;outline-offset:2px}
+.mon-behavior-row-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.mon-behavior-type{color:#b42318;font-size:14px;font-weight:700}
+.mon-behavior-time{color:#667085;font-size:12px;white-space:nowrap}
+.mon-behavior-detail{margin-top:4px;color:#344054;font-size:13px;line-height:1.6;word-break:break-all}
+.mon-behavior-foot{margin-top:6px;color:#98a2b3;font-size:12px}
+.mon-detail-meta{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid #edf0f5}
+.mon-detail-block{margin-top:14px;color:#344054;font-size:13px;line-height:1.7}
+.mon-detail-block b{display:block;color:#101828;font-size:13px;margin-bottom:6px}
+.mon-shot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:4px}
+.mon-shot{display:block;border:1px solid #e4e7ec;border-radius:8px;overflow:hidden;background:#f8fafc;text-decoration:none}
+.mon-shot:hover{border-color:#2f7ff0}
+.mon-shot img{display:block;width:100%;height:100px;object-fit:cover}
+.mon-shot span{display:block;padding:5px 8px;color:#475467;font-size:12px;text-align:center}
+.mon-behavior-actions{display:flex;justify-content:flex-end;margin-top:16px}
+
 /* 监考异常提示 */
 .monitor-alert{margin:0 0 12px;padding:12px 14px;border:1px solid #fda29b;border-radius:10px;background:#fff1f0;color:#b42318;font-size:14px;line-height:1.65}
 .monitor-alert b{font-size:14px;font-weight:600}

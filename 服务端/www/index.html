@@ -257,6 +257,9 @@
           <div class="card-head">
             <h2>监考 · <span id="mon-title">尚未初始化考试</span> <span class="hint" id="monitor-count"></span></h2>
             <div class="btn-row">
+              <button class="btn monitor-msg-btn" id="btn-monitor-msg" onclick="openMonitorMessages()" disabled aria-label="查看系统消息">
+                系统消息<span class="monitor-msg-count hidden" id="monitor-msg-count">0</span>
+              </button>
               <input id="monitor-search" class="w260" type="search" placeholder="搜索学号或姓名" autocomplete="off" aria-label="搜索学号或姓名">
               <button class="btn" id="btn-refresh-mon" disabled>刷新</button>
             </div>

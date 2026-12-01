@@ -8,6 +8,61 @@ namespace ExamSystem.Server
 {
     public static partial class Api
     {
+        /// <summary>监考页点击学号/姓名：返回该生当前场次的异常明细和可用截图。</summary>
+        private static void SessionStudentBehaviors(HttpListenerContext ctx)
+        {
+            int sessionId = Qi(ctx, "sessionId");
+            int studentId = Qi(ctx, "studentId");
+            if (sessionId <= 0 || studentId <= 0) { Fail(ctx, "缺少场次或考生"); return; }
+
+            var stu = Db.Query(@"SELECT st.Code,st.Name
+                FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId
+                WHERE ss.SessionId=@p0 AND ss.StudentId=@p1", sessionId, studentId);
+            if (stu.Count == 0) { Fail(ctx, "该考生不在本场考试名单"); return; }
+
+            var rows = Db.Query(@"SELECT b.Id,b.BType,b.Detail,b.FilePath,
+                CONVERT(NVARCHAR(20),b.Ts,120) Ts
+                FROM Behaviors b
+                WHERE b.SessionId=@p0 AND b.StudentId=@p1
+                    AND b.BType NOT IN ('切换窗口','窗口失去焦点')
+                ORDER BY b.Id DESC", sessionId, studentId);
+
+            var list = new List<Dictionary<string, object>>();
+            foreach (var row in rows)
+            {
+                int id = Db.Val<int>(row, "Id");
+                string filePath = Db.Val<string>(row, "FilePath");
+                var shots = new List<Dictionary<string, object>>();
+                foreach (var shot in Db.Query("SELECT Seq,FilePath FROM BehaviorShots WHERE BehaviorId=@p0 ORDER BY Seq", id))
+                {
+                    int seq = Db.Val<int>(shot, "Seq");
+                    if (!ScreenshotExists(Db.Val<string>(shot, "FilePath"))) continue;
+                    shots.Add(new Dictionary<string, object> { { "Seq", seq } });
+                }
+                if (shots.Count == 0 && ScreenshotExists(filePath))
+                {
+                    shots.Add(new Dictionary<string, object> { { "Seq", 0 } });
+                }
+                list.Add(new Dictionary<string, object>
+                {
+                    { "Id", id },
+                    { "BType", Db.Val<string>(row, "BType") },
+                    { "Detail", Db.Val<string>(row, "Detail") },
+                    { "Ts", Db.Val<string>(row, "Ts") },
+                    { "Shots", shots }
+                });
+            }
+
+            Ok(ctx, new Dictionary<string, object>
+            {
+                { "student", new Dictionary<string, object> {
+                    { "Code", Db.Val<string>(stu[0], "Code") },
+                    { "Name", Db.Val<string>(stu[0], "Name") }
+                } },
+                { "list", list }
+            });
+        }
+
         /// <summary>成绩页“异常情况”详情页：按考生列出全部行为记录和对应截图。</summary>
         private static void BehaviorPage(HttpListenerContext ctx)
         {

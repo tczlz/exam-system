@@ -185,6 +185,64 @@ namespace ExamSystem.Server
             });
         }
 
+        /// <summary>GET /api/archive/image：在线输出归档包内的截图原图，供归档回看页直接显示。</summary>
+        private static void ArchiveImageApi(HttpListenerContext ctx)
+        {
+            if (!RequireArchiveAccess(ctx)) return;
+            int recordId = Qi(ctx, "recordId");
+            int sessionId = Qi(ctx, "sessionId");
+            string kind = Qs(ctx, "kind").Trim();
+            string name = Qs(ctx, "name").Trim();
+            string path = Qs(ctx, "path").Trim();
+
+            string file = null;
+            byte[] packed = null;
+            string dir = null;
+            if (recordId > 0 && name.Length > 0)
+            {
+                var recs = Db.Query("SELECT Path FROM SessionArchives WHERE Id=@p0", recordId);
+                if (recs.Count > 0)
+                {
+                    dir = Db.Val<string>(recs[0], "Path");
+                    if (ArchiveStorage.HasPackage(dir)) packed = ArchiveStorage.ReadEntry(ArchiveStorage.PackagePath(dir), name);
+                }
+                if (packed == null) file = SafeAnswerFile(dir, name);
+            }
+            else if (sessionId > 0 && kind.Length > 0 && path.Length > 0)
+            {
+                var sess = Db.Query("SELECT ExamArchiveDir,ReviewArchiveDir FROM Sessions WHERE Id=@p0", sessionId);
+                if (sess.Count > 0)
+                {
+                    dir = kind == "review"
+                        ? Db.Val<string>(sess[0], "ReviewArchiveDir")
+                        : Db.Val<string>(sess[0], "ExamArchiveDir");
+                    if (ArchiveStorage.HasPackage(dir)) packed = ArchiveStorage.ReadEntry(ArchiveStorage.PackagePath(dir), path);
+                }
+                if (packed == null) file = SafeBackupFile(dir, path);
+            }
+
+            if (packed == null && file == null) { Fail(ctx, "截图不存在或已被清理", 404); return; }
+            byte[] bytes = packed;
+            if (bytes == null)
+            {
+                try { bytes = File.ReadAllBytes(file); }
+                catch { Fail(ctx, "截图读取失败", 500); return; }
+            }
+            string mime = ArchiveStorage.ImageMime(bytes);
+            if (string.IsNullOrEmpty(mime)) { Fail(ctx, "该归档文件不是图片", 415); return; }
+
+            string fileName = packed != null ? "shot." + ArchiveStorage.ImageKind(bytes) : Path.GetFileName(file);
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = mime;
+            ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            ctx.Response.Headers["Content-Disposition"] =
+                "inline; filename=\"shot.bin\"; filename*=UTF-8''" + Uri.EscapeDataString(fileName);
+            ctx.Response.Headers["Cache-Control"] = "no-store";
+            ctx.Response.ContentLength64 = bytes.Length;
+            ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+            ctx.Response.Close();
+        }
+
         private static void ArchiveDownloadApi(HttpListenerContext ctx)
         {
             if (!RequireArchiveAccess(ctx)) return;
@@ -256,9 +314,12 @@ namespace ExamSystem.Server
                     list.Add(new Dictionary<string, object>
                     {
                         { "Name", rel },
+                        { "Title", rel },
+                        { "FileName", fi.Name },
                         { "Size", fi.Length },
                         { "Modified", fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss") },
-                        { "Preview", IsPreviewText(fi.Name) }
+                        { "Preview", IsPreviewText(fi.Name) },
+                        { "Image", ImageExtKind(fi.Name) }
                     });
                 }
                 catch { }
@@ -275,18 +336,96 @@ namespace ExamSystem.Server
             if (package != null)
             {
                 files = ArchiveStorage.ListEntries(package);
-                foreach (var f in files)
-                    if (Convert.ToString(f["Name"]) == "1") f["Label"] = "文件清单";
+                LabelBundleFiles(files, package);
             }
             else files = ListArchiveFiles(dir, true);
             list.Add(new Dictionary<string, object>
             {
                 { "Kind", kind },
+                { "KindKey", kind == "阅卷归档" ? "review" : "exam" },
                 { "Dir", dir },
                 { "Exists", Directory.Exists(dir) },
                 { "Packed", package != null },
                 { "Files", files }
             });
+        }
+
+        /// <summary>把独立备份包的数字条目对应回清单中的原始文件路径，便于页面识别截图。</summary>
+        private static void LabelBundleFiles(List<Dictionary<string, object>> files, string packagePath)
+        {
+            if (files == null || files.Count == 0) return;
+            var records = new List<Dictionary<string, object>>();
+            try
+            {
+                var bytes = ArchiveStorage.ReadEntry(packagePath, "1");
+                var text = bytes == null ? "" : Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+                foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
+                {
+                    var line = raw.TrimEnd('\r');
+                    if (line.Length == 0) continue;
+                    var parts = line.Split('\t');
+                    if (parts.Length < 3) continue;
+                    if (parts[0] == "数据库" || parts[0] == "文件") continue;
+                    if (parts[0].StartsWith("数据库_") || parts[0].EndsWith(".db"))
+                    {
+                        records.Add(new Dictionary<string, object> { { "Path", parts[0] }, { "Size", 0L } });
+                    }
+                    else
+                    {
+                        long size = 0;
+                        long.TryParse(parts[1], out size);
+                        records.Add(new Dictionary<string, object> { { "Path", parts[0] }, { "Size", size } });
+                    }
+                }
+            }
+            catch { }
+
+            int next = 0;
+            foreach (var f in files)
+            {
+                var name = Convert.ToString(f["Name"]);
+                if (name == "1")
+                {
+                    f["Title"] = "文件清单";
+                    continue;
+                }
+                bool manifestFile = false;
+                if (Convert.ToBoolean(f["Preview"]))
+                {
+                    try
+                    {
+                        var bytes = ArchiveStorage.ReadEntry(packagePath, name);
+                        var text = bytes == null ? "" : Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+                        manifestFile = text.StartsWith("归档阶段\t");
+                    }
+                    catch { }
+                }
+                if (manifestFile)
+                {
+                    f["Title"] = "文件清单";
+                    continue;
+                }
+                if (next < records.Count)
+                {
+                    var path = Convert.ToString(records[next]["Path"]);
+                    f["Title"] = path;
+                    f["FileName"] = Path.GetFileName(path);
+                    next++;
+                }
+            }
+        }
+
+        private static string ImageExtKind(string name)
+        {
+            switch (Path.GetExtension(name).ToLowerInvariant())
+            {
+                case ".png": return "png";
+                case ".jpg":
+                case ".jpeg": return "jpeg";
+                case ".gif": return "gif";
+                case ".bmp": return "bmp";
+                default: return "";
+            }
         }
 
         private static void LabelStudentFiles(List<Dictionary<string, object>> files)

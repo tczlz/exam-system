@@ -176,9 +176,11 @@ namespace ExamSystem.Server
                 case "/api/session/restart": SessionRestart(ctx); return;
                 case "/api/session/force": SessionForce(ctx); return;
                 case "/api/session/monitor": SessionMonitor(ctx); return;
+                case "/api/session/student-behaviors": SessionStudentBehaviors(ctx); return;
                 case "/api/session/student-lock": SessionStudentLock(ctx); return;
                 case "/api/session/cheat-monitor": SessionCheatMonitor(ctx); return;
                 case "/api/session/alert/ack": SessionAlertAck(ctx); return;
+                case "/api/session/alert/ack-all": SessionAlertAckAll(ctx); return;
                 case "/api/session/notices": SessionNoticesApi(ctx); return;
                 case "/api/session/notice/ack": SessionNoticeAck(ctx); return;
                 case "/api/session/archive": SessionArchiveApi(ctx); return;
@@ -195,6 +197,7 @@ namespace ExamSystem.Server
                 case "/api/archive/unlock": ArchiveUnlockApi(ctx); return;
                 case "/api/archive/detail": ArchiveDetailApi(ctx); return;
                 case "/api/archive/file": ArchiveFileApi(ctx); return;
+                case "/api/archive/image": ArchiveImageApi(ctx); return;
                 case "/api/archive/download": ArchiveDownloadApi(ctx); return;
                 case "/api/system/reset": SystemReset(ctx); return;
                 case "/api/network": NetworkApi(ctx); return;
@@ -1724,6 +1727,16 @@ namespace ExamSystem.Server
             if (id <= 0) { Fail(ctx, "缺少提示 ID"); return; }
             Db.ExecBoth("UPDATE BehaviorAlerts SET Notified=1 WHERE Id=@p0", id);
             Ok(ctx, new Dictionary<string, object> { { "ok", true } });
+        }
+
+        private static void SessionAlertAckAll(HttpListenerContext ctx)
+        {
+            var b = Body(ctx);
+            int sessionId = Conv.Get<int>(b, "sessionId", 0);
+            if (sessionId <= 0) { Fail(ctx, "缺少考试场次"); return; }
+            int cleared = Db.ExecBoth(@"UPDATE BehaviorAlerts SET Notified=1
+                WHERE SessionId=@p0 AND COALESCE(Notified,0)=0", sessionId);
+            Ok(ctx, new Dictionary<string, object> { { "ok", true }, { "cleared", cleared } });
         }
 
         private static void SessionNoticesApi(HttpListenerContext ctx)

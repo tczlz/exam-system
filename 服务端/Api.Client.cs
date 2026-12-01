@@ -435,8 +435,9 @@ namespace ExamSystem.Server
             {
                 Db.ExecBoth("INSERT INTO BehaviorAlerts(SessionId,StudentId,BehaviorId,BType,Detail) VALUES(@p0,@p1,@p2,@p3,@p4)",
                     t.SessionId, t.StudentId, behaviorId, type, detail);
-                Db.ExecBoth("INSERT OR REPLACE INTO StudentLocks(SessionId,StudentId,Locked,Reason,BehaviorId,LockedAt,UnlockedAt) VALUES(@p0,@p1,1,@p2,@p3,datetime('now','localtime'),NULL)",
-                    t.SessionId, t.StudentId, type + (string.IsNullOrWhiteSpace(detail) ? "" : "：" + detail), behaviorId);
+                Db.ExecBoth(@"INSERT OR REPLACE INTO StudentLocks(SessionId,StudentId,Locked,Reason,BehaviorId,LockedAt,UnlockedAt)
+                    VALUES(@p0,@p1,1,@p2,@p3,datetime('now','localtime'),NULL)",
+                    t.SessionId, t.StudentId, type, behaviorId);
             }
 
             Ok(ctx, new Dictionary<string, object>

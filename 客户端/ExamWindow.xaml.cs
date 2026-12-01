@@ -93,9 +93,8 @@ namespace ExamSystem.Client
             {
                 var st = await Task.Run(() => _api.GetState());
                 ApplyCheatMonitorState(st);
-                if (ClientApi.B(st, "locked"))
+                if (ClientApi.B(st, "locked") && ApplyViolationLock(st))
                 {
-                    ApplyViolationLock(st);
                     _poll.Start();
                     return;
                 }
@@ -133,9 +132,8 @@ namespace ExamSystem.Client
                     var removed = LocalCache.ClearAll();
                     try { await Task.Run(() => _api.ClearReceipt(true, "考试端收到清除指令，删除缓存 " + removed + " 个文件")); } catch { }
                 }
-                if (ClientApi.B(st, "locked"))
+                if (ClientApi.B(st, "locked") && ApplyViolationLock(st))
                 {
-                    ApplyViolationLock(st);
                     EnsureMonitorTimers();
                     return;
                 }
@@ -204,9 +202,8 @@ namespace ExamSystem.Client
             {
                 var st = await Task.Run(() => _api.GetState());
                 ApplyCheatMonitorState(st);
-                if (ClientApi.B(st, "locked"))
+                if (ClientApi.B(st, "locked") && ApplyViolationLock(st))
                 {
-                    ApplyViolationLock(st);
                     _poll.Start();
                     return;
                 }
@@ -307,8 +304,25 @@ namespace ExamSystem.Client
         private void ShowMask(bool show, string title = null, string sub = null)
         {
             Mask.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (show)
+            {
+                ImgMask.Visibility = Visibility.Visible;
+                BtnRecheck.Visibility = Visibility.Visible;
+                MaskSub.Visibility = Visibility.Visible;
+            }
             if (title != null) MaskTitle.Text = title;
             if (sub != null) MaskSub.Text = sub;
+        }
+
+        /// <summary>异常/停考锁屏：只显示一句中性提示，不显示原因和任何操作。</summary>
+        private void ShowAnomalyLockMask()
+        {
+            ShowMask("因某些原因你的考试暂停了，请联系监考老师。", "");
+            ImgMask.Visibility = Visibility.Collapsed;
+            BtnRecheck.Visibility = Visibility.Collapsed;
+            MaskSub.Visibility = Visibility.Collapsed;
+            UnlockPanel.Visibility = Visibility.Collapsed;
+            PwdUnlock.Password = "";
         }
 
         /// <summary>暂停/结束时锁定题目和交卷按钮，避免键盘焦点仍在输入框里继续作答</summary>
@@ -1055,11 +1069,22 @@ namespace ExamSystem.Client
             _knownUsb = now;
         }
 
+        /// <summary>首次截屏后立即暂停界面并锁屏，后续截图仍在后台完成。</summary>
+        private void LockForViolation()
+        {
+            if (_locked) return;
+            _locked = true;
+            _tick.Stop();
+            SetExamLocked(true);
+            ShowAnomalyLockMask();
+            TxtStatus.Text = "";
+            EnsureMonitorTimers();
+        }
+
         private async void StartViolationCapture(string type, string detail)
         {
             if (!_monitorEnabled || _capturing || _locked || _submitted || !_loaded) return;
             _capturing = true;
-            TxtStatus.Text = "检测到异常：" + type + "，正在取证";
             var shots = new List<object>();
             try
             {
@@ -1067,14 +1092,11 @@ namespace ExamSystem.Client
                 {
                     if (i > 1) await Task.Delay(15000);
                     if (_submitted) break;
-                    if (!_monitorEnabled)
-                    {
-                        TxtStatus.Text = "作弊监控已关闭，本次取证未上报";
-                        return;
-                    }
+                    if (!_monitorEnabled) return;
                     string b64 = null;
-                    try { b64 = await Task.Run(() => Guard.CaptureBase64()); }
+                    try { b64 = await Task.Run(() => Guard.CaptureBase64(type, _api.StudentName, _api.StudentCode)); }
                     catch { }
+                    if (i == 1) LockForViolation();
                     if (string.IsNullOrWhiteSpace(b64)) continue;
                     var local = SaveLocalShot(b64, type, i);
                     shots.Add(new Dictionary<string, object>
@@ -1082,47 +1104,22 @@ namespace ExamSystem.Client
                         { "base64", b64 },
                         { "clientPath", local ?? "" }
                     });
-                    TxtStatus.Text = "异常取证：已保存截图 " + i + " / 4";
                 }
 
-                if (!_monitorEnabled)
-                {
-                    TxtStatus.Text = "作弊监控已关闭，本次取证未上报";
-                    return;
-                }
+                if (!_monitorEnabled) return;
 
                 Exception last = null;
-                bool ignored = false;
                 for (int attempt = 0; attempt < 3; attempt++)
                 {
                     try
                     {
                         var res = await Task.Run(() => _api.ReportViolationBatch(type, detail, shots));
-                        if (ClientApi.B(res, "ignored"))
-                        {
-                            ignored = true;
-                            TxtStatus.Text = "作弊监控已关闭，本次异常未记录";
-                            last = null;
-                            break;
-                        }
-                        if (ClientApi.B(res, "locked"))
-                        {
-                            var st = await Task.Run(() => _api.GetState());
-                            ApplyViolationLock(st);
-                        }
                         last = null;
                         break;
                     }
                     catch (Exception ex) { last = ex; await Task.Delay(2000); }
                 }
-                if (last != null)
-                {
-                    TxtStatus.Text = "异常记录上传失败，截图已存本机；请立即联系监考教师";
-                }
-                else if (!ignored)
-                {
-                    TxtStatus.Text = "异常已记录，等待监考教师处理";
-                }
+                if (last != null) Dbg("异常记录上传失败: " + last.Message + "；截图已存本机");
             }
             finally { _capturing = false; }
         }
@@ -1143,28 +1140,17 @@ namespace ExamSystem.Client
             catch (Exception ex) { Dbg("本地截图保存失败: " + ex.Message); return null; }
         }
 
-        private void ApplyViolationLock(Dictionary<string, object> st)
+        private bool ApplyViolationLock(Dictionary<string, object> st)
         {
-            if (_locked) return;
+            var reason = ClientApi.S(st, "lockReason");
+            if (string.IsNullOrWhiteSpace(reason)) return false;
+            if (_locked) return true;
             _locked = true;
             _tick.Stop();
             SetExamLocked(true);
-            var reason = ClientApi.S(st, "lockReason");
-            if (reason == "监考教师停考")
-            {
-                ShowMask("监考教师已停考",
-                    "监考教师已暂停你的本次考试。\n等待教师点击“继续”后，系统会自动恢复答题。");
-                UnlockPanel.Visibility = Visibility.Collapsed;
-                PwdUnlock.Password = "";
-                TxtStatus.Text = "已停考，等待监考教师恢复";
-                return;
-            }
-            ShowMask("检测到异常，答题已锁定",
-                (string.IsNullOrWhiteSpace(reason) ? "考试期间检测到违规行为。" : "异常：" + reason + "。")
-                + "\n请联系监考教师，由教师输入服务器登录密码解锁后继续答题。");
-            UnlockPanel.Visibility = Visibility.Visible;
-            PwdUnlock.Password = "";
-            TxtStatus.Text = "答题已锁定，等待监考教师解锁";
+            ShowAnomalyLockMask();
+            TxtStatus.Text = "";
+            return true;
         }
 
         private async void BtnUnlock_Click(object sender, RoutedEventArgs e)
@@ -1183,9 +1169,8 @@ namespace ExamSystem.Client
                 _locked = false;
                 UnlockPanel.Visibility = Visibility.Collapsed;
                 var st = await Task.Run(() => _api.GetState());
-                if (ClientApi.B(st, "locked"))
+                if (ClientApi.B(st, "locked") && ApplyViolationLock(st))
                 {
-                    ApplyViolationLock(st);
                     return;
                 }
                 if (ClientApi.S(st, "status") == "running" && _loaded)
@@ -1395,12 +1380,10 @@ namespace ExamSystem.Client
             if (_capturing)
             {
                 e.Cancel = true;
-                MessageBox.Show("异常取证尚未完成，请等待“已保存截图 4 / 4”后再退出。", "提示",
-                    MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
-            var r = MessageBox.Show("考试中途退出会被记录为异常并锁定账号。\n确定退出？",
-                "确认中途退出", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+            var r = MessageBox.Show("确定退出考试？退出后本场作答可能无法继续。",
+                "确认退出", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
             if (r != MessageBoxResult.OK) { e.Cancel = true; return; }
             e.Cancel = true;
             ReportExitThenClose();
@@ -1408,7 +1391,6 @@ namespace ExamSystem.Client
 
         private async void ReportExitThenClose()
         {
-            TxtStatus.Text = "正在记录中途退出…";
             try
             {
                 await Task.Run(() => _api.ReportViolationBatch("中途退出",

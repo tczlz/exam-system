@@ -107,29 +107,19 @@ namespace ExamSystem.Client
                 TxtPwd.Password = "";
                 UpdateLayout();
                 await Task.Delay(120);
-                var initialShot = await Task.Run(() => Guard.CaptureBase64());
-                if (string.IsNullOrWhiteSpace(initialShot))
+                var initialShot = await Task.Run(() => Guard.CaptureBase64("初始登录", api.StudentName, stu));
+                if (!string.IsNullOrWhiteSpace(initialShot))
                 {
-                    TxtMsg.Text = "登录界面截图失败，请重试";
-                    return;
-                }
-                var initialLocal = SaveLoginShot(initialShot, "初始登录", 1);
-                bool initialOk = false;
-                Exception initialErr = null;
-                for (int i = 0; i < 3; i++)
-                {
-                    try
+                    var initialLocal = SaveLoginShot(initialShot, "初始登录", 1);
+                    for (int i = 0; i < 3; i++)
                     {
-                        await Task.Run(() => api.ReportLoginShot(initialShot, initialLocal ?? ""));
-                        initialOk = true;
-                        break;
+                        try
+                        {
+                            await Task.Run(() => api.ReportLoginShot(initialShot, initialLocal ?? ""));
+                            break;
+                        }
+                        catch { await Task.Delay(1000); }
                     }
-                    catch (Exception ex) { initialErr = ex; await Task.Delay(1000); }
-                }
-                if (!initialOk)
-                {
-                    TxtMsg.Text = "登录截图上传失败：" + (initialErr == null ? "网络异常" : initialErr.Message);
-                    return;
                 }
 
                 if (ClientApi.B(conn, "loginAnomaly"))
@@ -139,7 +129,7 @@ namespace ExamSystem.Client
                     for (int i = 1; i <= 2; i++)
                     {
                         if (i > 1) await Task.Delay(400);
-                        var b64 = await Task.Run(() => Guard.CaptureBase64());
+                        var b64 = await Task.Run(() => Guard.CaptureBase64("登录异常", api.StudentName, stu));
                         if (string.IsNullOrWhiteSpace(b64)) continue;
                         anomalyShots.Add(new Dictionary<string, object>
                         {

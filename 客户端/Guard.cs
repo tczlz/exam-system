@@ -71,8 +71,8 @@ namespace ExamSystem.Client
                 || n.Contains("bluetooth") || n.Contains("vpn");
         }
 
-        /// <summary>截取当前屏幕并压缩为 JPEG（Base64），用于违规取证</summary>
-        public static string CaptureBase64(int maxWidth = 1280, long quality = 55)
+        /// <summary>截取当前屏幕并压缩为 JPEG（Base64），左上角写入取证信息。</summary>
+        public static string CaptureBase64(string reason, string studentName, string studentCode, int maxWidth = 1280, long quality = 55)
         {
             try
             {
@@ -87,7 +87,10 @@ namespace ExamSystem.Client
                     using (var small = new Bitmap(w, h))
                     {
                         using (var g = Graphics.FromImage(small))
+                        {
                             g.DrawImage(full, 0, 0, w, h);
+                            DrawCaptureStamp(g, small.Width, reason, studentName, studentCode);
+                        }
 
                         using (var ms = new MemoryStream())
                         {
@@ -105,6 +108,44 @@ namespace ExamSystem.Client
             {
                 return null; // 取证失败不阻断考试
             }
+        }
+
+        /// <summary>在截图左上角写入计算机 IP、学生姓名学号、截图原因和时间。</summary>
+        private static void DrawCaptureStamp(Graphics g, int imageWidth, string reason, string studentName, string studentCode)
+        {
+            try
+            {
+                string[] lines =
+                {
+                    "IP地址：" + LocalIPv4,
+                    "学生：" + (studentName ?? "") + "　学号：" + (studentCode ?? ""),
+                    "截图原因：" + (reason ?? ""),
+                    "截图时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                };
+                using (var font = new Font("Microsoft YaHei", 18f, FontStyle.Bold, GraphicsUnit.Pixel))
+                {
+                    float maxWidth = 0f;
+                    float lineHeight = 0f;
+                    foreach (var line in lines)
+                    {
+                        var size = g.MeasureString(line, font);
+                        if (size.Width > maxWidth) maxWidth = size.Width;
+                        if (size.Height > lineHeight) lineHeight = size.Height;
+                    }
+                    int pad = 10;
+                    int lineH = (int)Math.Ceiling(lineHeight) + 3;
+                    int boxW = Math.Min(imageWidth, (int)Math.Ceiling(maxWidth) + pad * 2);
+                    int boxH = pad * 2 + lineH * lines.Length;
+                    using (var bg = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
+                        g.FillRectangle(bg, 0, 0, boxW, boxH);
+                    using (var brush = new SolidBrush(Color.White))
+                    {
+                        for (int i = 0; i < lines.Length; i++)
+                            g.DrawString(lines[i], font, brush, pad, pad + i * lineH);
+                    }
+                }
+            }
+            catch { }
         }
 
         private static ImageCodecInfo GetJpegCodec()

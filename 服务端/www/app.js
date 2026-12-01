@@ -19,6 +19,12 @@ let MONITOR_NAME = '';
 let MONITOR_STATUS = '';
 let MONITOR_TIMER = null;
 let MONITOR_LAST_ALERT = 0;
+let MONITOR_ALERTS = [];
+let MONITOR_ALERT_TIMER = null;
+let MONITOR_MSG_BUSY = false;
+let MONITOR_BEHAVIOR_CACHE = {};
+let MONITOR_BEHAVIOR_STUDENT = 0;
+let MONITOR_BEHAVIOR_STUDENT_NAME = '';
 let MONITOR_CHEAT_ON = true;
 let MONITOR_SWITCH_BUSY = false;
 let MONITOR_DATA = [];
@@ -2791,14 +2797,20 @@ async function loadMonitorPage() {
     applyExam(d);
     const s = d.currentSession || {};
     const sid = Number(s.Id || 0);
-    if (MONITOR_ID !== sid) MONITOR_LAST_ALERT = 0;
+    if (MONITOR_ID !== sid) {
+      MONITOR_LAST_ALERT = 0;
+      resetMonitorMessages();
+    }
     MONITOR_ID = sid;
     MONITOR_NAME = s.Name || '';
     MONITOR_STATUS = s.Status || '';
+    renderMonitorMessageButton();
     $('#mon-title').textContent = sid ? MONITOR_NAME : '尚未初始化考试';
     syncExamActionState();
     if (!sid) {
       MONITOR_DATA = [];
+      MONITOR_ALERTS = [];
+      renderMonitorMessageButton();
       renderMonitorTable();
       stopMonitorPolling();
       return;
@@ -2815,7 +2827,10 @@ async function loadMonitorPage() {
 function monitor(id, name) {
   id = Number(id || 0);
   if (!id) return;
-  if (MONITOR_ID !== id) MONITOR_LAST_ALERT = 0;
+  if (MONITOR_ID !== id) {
+    MONITOR_LAST_ALERT = 0;
+    resetMonitorMessages();
+  }
   MONITOR_ID = id;
   MONITOR_NAME = name || '';
   CUR_SESSION = id;
@@ -2829,6 +2844,70 @@ function startMonitorPolling() {
 
 function stopMonitorPolling() {
   if (MONITOR_TIMER) { clearInterval(MONITOR_TIMER); MONITOR_TIMER = null; }
+}
+
+function hideMonitorAlert() {
+  if (MONITOR_ALERT_TIMER) { clearTimeout(MONITOR_ALERT_TIMER); MONITOR_ALERT_TIMER = null; }
+  const el = $('#monitor-alert');
+  if (el) el.classList.add('hidden');
+}
+
+function resetMonitorMessages() {
+  MONITOR_ALERTS = [];
+  MONITOR_BEHAVIOR_CACHE = {};
+  MONITOR_BEHAVIOR_STUDENT = 0;
+  MONITOR_BEHAVIOR_STUDENT_NAME = '';
+  hideMonitorAlert();
+  renderMonitorMessageButton();
+}
+
+function updateMonitorAlerts(alerts) {
+  MONITOR_ALERTS = (alerts || []).slice().sort((a, b) => Number(b.Id || 0) - Number(a.Id || 0));
+  renderMonitorMessageButton();
+}
+
+function renderMonitorMessageButton() {
+  const btn = $('#btn-monitor-msg');
+  const badge = $('#monitor-msg-count');
+  if (!btn || !badge) return;
+  const n = MONITOR_ALERTS.length;
+  btn.disabled = !MONITOR_ID;
+  badge.classList.toggle('hidden', n === 0);
+  badge.textContent = n > 99 ? '99+' : String(n);
+  btn.title = n > 0 ? ('有 ' + n + ' 条未读作弊或异常信息') : '暂无未读作弊或异常信息';
+}
+
+function openMonitorMessages() {
+  if (!MONITOR_ID) return;
+  const list = MONITOR_ALERTS || [];
+  const body = list.length
+    ? `<div class="monitor-msg-summary">未读作弊或异常信息 ${list.length} 条</div>
+       <div class="monitor-msg-list">${list.map(a => `
+         <div class="monitor-msg-item">
+           <div class="monitor-msg-head"><b>${esc(a.Name || '')}（${esc(a.Code || '')}）</b><span>${esc(a.Ts || '')}</span></div>
+           <div class="monitor-msg-type">${esc(a.BType || '')}</div>
+           ${a.Detail ? `<div class="monitor-msg-detail">${esc(a.Detail)}</div>` : ''}
+         </div>`).join('')}</div>
+       <div class="monitor-msg-actions"><button class="btn primary" onclick="ackAllMonitorAlerts()">一键已阅</button></div>`
+    : `<div class="empty">暂无未读作弊或异常信息</div>
+       <div class="monitor-msg-actions"><button class="btn" disabled>一键已阅</button></div>`;
+  showModal('系统消息', body, true);
+}
+
+async function ackAllMonitorAlerts() {
+  if (!MONITOR_ID || MONITOR_MSG_BUSY) return;
+  MONITOR_MSG_BUSY = true;
+  try {
+    await api('/api/session/alert/ack-all', { sessionId: MONITOR_ID });
+    updateMonitorAlerts([]);
+    hideMonitorAlert();
+    closeModal();
+    toast('系统消息已全部标记为已阅', 2600);
+  } catch (e) {
+    toast('标记已阅失败：' + e.message, 3500);
+  } finally {
+    MONITOR_MSG_BUSY = false;
+  }
 }
 
 function paintCheatSwitch(btn, text, bar, desc) {
@@ -2908,6 +2987,7 @@ async function loadMonitor(silent) {
   if (!MONITOR_ID) return;
   try {
     const d = await api('/api/session/monitor?sessionId=' + MONITOR_ID, undefined, 'GET');
+    updateMonitorAlerts(d.alerts || []);
     renderMonitor(d);
     processMonitorAlerts(d.alerts || []);
     processSessionNotices(d.notices || []);
@@ -2983,6 +3063,13 @@ function renderMonitorTable() {
     const busy = MONITOR_LOCK_BUSY.has(id);
     const kind = monitorStudentKind(s);
     const rowCls = 'mon-' + kind;
+    const canDetail = kind !== 'normal' && id;
+    const codeHtml = canDetail
+      ? `<a class="mon-link" href="#" title="查看该生异常情况" onclick="openStudentBehaviors(${id});return false;">${esc(s.Code)}</a>`
+      : esc(s.Code);
+    const nameHtml = canDetail
+      ? `<a class="mon-link" href="#" title="查看该生异常情况" onclick="openStudentBehaviors(${id});return false;">${esc(s.Name)}</a>`
+      : esc(s.Name);
     let state = Number(s.Absent) ? '<span class="badge bad">缺考</span>'
       : (s.Submitted ? '<span class="badge ok">已交卷</span>'
       : (s.LastSeen ? '<span class="badge warn">作答中</span>' : '<span class="badge">未登录</span>'));
@@ -2998,7 +3085,7 @@ function renderMonitorTable() {
       op = `<button class="btn mini ${cls}" ${busy ? 'disabled' : ''} title="${title}" onclick="setStudentLock(${id},${locked ? 0 : 1})">${label}</button>`;
     }
     return `<tr class="${rowCls}">
-      <td>${esc(s.Code)}</td><td>${esc(s.Name)}</td><td>${esc(s.Major || '')}</td><td>${esc(s.ClassName || '')}</td>
+      <td>${codeHtml}</td><td>${nameHtml}</td><td>${esc(s.Major || '')}</td><td>${esc(s.ClassName || '')}</td>
       <td>${state}</td>
       <td>${s.Answered}</td><td>${s.Violations}</td><td>${fmtScore(s.TotalScore)}</td>
       <td class="hint">${esc(s.LastSeen || '—')}</td><td>${op}</td></tr>`;
@@ -3007,6 +3094,74 @@ function renderMonitorTable() {
   if (countEl) countEl.textContent = all.length ? (q ? `显示 ${list.length}/${all.length} 人` : `共 ${all.length} 人`) : '';
   const empty = q ? '没有匹配的学号或姓名' : '暂无参加考试的学生';
   $('#monitor-list').innerHTML = `<table><thead><tr><th>学号</th><th>姓名</th><th>专业</th><th>班级</th><th>状态</th><th>已答题数</th><th>违规记录</th><th>得分</th><th>最后心跳</th><th>操作</th></tr></thead><tbody>${rows || `<tr><td colspan="10" class="empty">${empty}</td></tr>`}</tbody></table>`;
+}
+
+async function openStudentBehaviors(studentId) {
+  studentId = Number(studentId || 0);
+  if (!MONITOR_ID || !studentId) return;
+  MONITOR_BEHAVIOR_STUDENT = studentId;
+  MONITOR_BEHAVIOR_CACHE = {};
+  showModal('异常情况', '<div class="empty">正在读取异常情况…</div>', true);
+  try {
+    const d = await api(`/api/session/student-behaviors?sessionId=${MONITOR_ID}&studentId=${studentId}`, undefined, 'GET');
+    const student = d.student || {};
+    const list = d.list || [];
+    MONITOR_BEHAVIOR_STUDENT_NAME = `${student.Code || ''} ${student.Name || ''}`.trim();
+    for (const b of list) MONITOR_BEHAVIOR_CACHE[Number(b.Id || 0)] = b;
+    const title = `异常情况 · ${MONITOR_BEHAVIOR_STUDENT_NAME}`.trim();
+    if (!list.length) {
+      showModal(title, '<div class="empty">该生暂无作弊或异常记录</div>', true);
+      return;
+    }
+    const body = `<div class="mon-behavior-summary">共 ${list.length} 条作弊或异常记录，点击任意一条查看具体情况和屏幕截图。</div>
+      <div class="mon-behavior-list">${list.map(b => `
+        <div class="mon-behavior-row" role="button" tabindex="0"
+             onclick="openBehaviorDetail(${Number(b.Id || 0)})"
+             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBehaviorDetail(${Number(b.Id || 0)});}">
+          <div class="mon-behavior-row-head">
+            <span class="mon-behavior-type">${esc(b.BType || '')}</span>
+            <span class="mon-behavior-time">${esc(b.Ts || '')}</span>
+          </div>
+          <div class="mon-behavior-detail">${esc(b.Detail || '（无详细说明）')}</div>
+          <div class="mon-behavior-foot">截图 ${(b.Shots || []).length} 张　·　点击查看具体情况</div>
+        </div>`).join('')}</div>`;
+    showModal(title, body, true);
+  } catch (e) {
+    showModal('异常情况', `<div class="empty">读取异常情况失败：${esc(e.message)}</div>`, true);
+  }
+}
+
+function behaviorShotUrl(id, seq) {
+  let url = `/api/behavior/shot?id=${Number(id || 0)}`;
+  if (Number(seq) > 0) url += `&seq=${Number(seq)}`;
+  if (TOKEN) url += `&token=${encodeURIComponent(TOKEN)}`;
+  return url;
+}
+
+function openBehaviorDetail(behaviorId) {
+  const b = MONITOR_BEHAVIOR_CACHE[Number(behaviorId || 0)];
+  if (!b) return;
+  const shots = b.Shots || [];
+  const shotHtml = shots.length
+    ? `<div class="mon-shot-grid">${shots.map(sh => {
+        const seq = Number(sh.Seq || 0);
+        const url = behaviorShotUrl(b.Id, seq);
+        return `<a class="mon-shot" href="${esc(url)}" target="_blank" rel="noopener" title="打开原图">
+          <img src="${esc(url)}" alt="截图${seq > 0 ? seq : ''}" loading="lazy">
+          <span>截图${seq > 0 ? seq : ''}</span>
+        </a>`;
+      }).join('')}</div>`
+    : '<div class="empty">该条异常没有留存截图</div>';
+  const body = `<div class="mon-detail-meta">
+      <div><span class="mon-behavior-type">${esc(b.BType || '')}</span></div>
+      <div class="mon-behavior-time">${esc(b.Ts || '')}</div>
+    </div>
+    <div class="mon-detail-block"><b>具体情况</b><div>${esc(b.Detail || '（无详细说明）')}</div></div>
+    <div class="mon-detail-block"><b>屏幕截图</b>${shotHtml}</div>
+    <div class="mon-behavior-actions">
+      <button class="btn" onclick="openStudentBehaviors(MONITOR_BEHAVIOR_STUDENT)">返回异常列表</button>
+    </div>`;
+  showModal(`异常详情 · ${MONITOR_BEHAVIOR_STUDENT_NAME}`.trim(), body, true);
 }
 
 async function setStudentLock(studentId, locked) {
@@ -3044,13 +3199,7 @@ async function processMonitorAlerts(alerts) {
     playMonitorBeep();
     toast('监考异常：' + (newest.Name || '') + ' ' + (newest.BType || ''));
   }
-  // 只提示一次；确认后从服务端未提示队列移除，刷新页面也不会重复响铃。
-  for (const a of alerts) {
-    const id = Number(a.Id || 0);
-    if (id > 0) {
-      try { await api('/api/session/alert/ack', { id }); } catch (e) { }
-    }
-  }
+  // 未读信息保留在服务端，点击“一键已阅”后才清除；刷新页面仍可查看。
 }
 
 function showMonitorAlert(a) {
@@ -3060,7 +3209,9 @@ function showMonitorAlert(a) {
   el.innerHTML = `<b>检测到异常：${esc(a.Name || '')}（${esc(a.Code || '')}）</b>
     <span class="time">${esc(a.Ts || '')}</span><br>
     异常类型：${esc(a.BType || '')}${a.Detail ? '　' + esc(a.Detail) : ''}<br>
-    考试端已锁定，需监考教师在考试端输入服务器登录密码解锁。`;
+    已记录到系统消息，可在上方“系统消息”中查看全部未读内容。`;
+  if (MONITOR_ALERT_TIMER) clearTimeout(MONITOR_ALERT_TIMER);
+  MONITOR_ALERT_TIMER = setTimeout(hideMonitorAlert, 60000);
 }
 
 function playMonitorBeep() {
