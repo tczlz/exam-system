@@ -71,8 +71,8 @@ namespace ExamSystem.Client
                 || n.Contains("bluetooth") || n.Contains("vpn");
         }
 
-        /// <summary>截取当前屏幕并压缩为 JPEG（Base64），左上角写入取证信息。</summary>
-        public static string CaptureBase64(string reason, string studentName, string studentCode, int maxWidth = 1280, long quality = 55)
+        /// <summary>按当前屏幕原始分辨率截屏并压缩为 JPEG（Base64），左上角写入取证信息。</summary>
+        public static string CaptureBase64(string reason, string studentName, string studentCode, long quality = 55)
         {
             try
             {
@@ -80,27 +80,19 @@ namespace ExamSystem.Client
                 using (var full = new Bitmap(bounds.Width, bounds.Height))
                 {
                     using (var g = Graphics.FromImage(full))
-                        g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, bounds.Size);
-
-                    double scale = bounds.Width > maxWidth ? (double)maxWidth / bounds.Width : 1.0;
-                    int w = (int)(bounds.Width * scale), h = (int)(bounds.Height * scale);
-                    using (var small = new Bitmap(w, h))
                     {
-                        using (var g = Graphics.FromImage(small))
-                        {
-                            g.DrawImage(full, 0, 0, w, h);
-                            DrawCaptureStamp(g, small.Width, reason, studentName, studentCode);
-                        }
+                        g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, bounds.Size);
+                        DrawCaptureStamp(g, reason, studentName, studentCode);
+                    }
 
-                        using (var ms = new MemoryStream())
-                        {
-                            var codec = GetJpegCodec();
-                            var encParams = new EncoderParameters(1);
-                            encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
-                            if (codec != null) small.Save(ms, codec, encParams);
-                            else small.Save(ms, ImageFormat.Jpeg);
-                            return Convert.ToBase64String(ms.ToArray());
-                        }
+                    using (var ms = new MemoryStream())
+                    {
+                        var codec = GetJpegCodec();
+                        var encParams = new EncoderParameters(1);
+                        encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+                        if (codec != null) full.Save(ms, codec, encParams);
+                        else full.Save(ms, ImageFormat.Jpeg);
+                        return Convert.ToBase64String(ms.ToArray());
                     }
                 }
             }
@@ -110,8 +102,8 @@ namespace ExamSystem.Client
             }
         }
 
-        /// <summary>在截图左上角写入计算机 IP、学生姓名学号、截图原因和时间。</summary>
-        private static void DrawCaptureStamp(Graphics g, int imageWidth, string reason, string studentName, string studentCode)
+        /// <summary>在截图左上角写入计算机 IP、学生姓名学号、截图原因和时间；无背景色。</summary>
+        private static void DrawCaptureStamp(Graphics g, string reason, string studentName, string studentCode)
         {
             try
             {
@@ -122,26 +114,20 @@ namespace ExamSystem.Client
                     "截图原因：" + (reason ?? ""),
                     "截图时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
                 };
-                using (var font = new Font("Microsoft YaHei", 18f, FontStyle.Bold, GraphicsUnit.Pixel))
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                using (var font = new Font("Microsoft YaHei", 24f, FontStyle.Bold, GraphicsUnit.Pixel))
                 {
-                    float maxWidth = 0f;
-                    float lineHeight = 0f;
-                    foreach (var line in lines)
-                    {
-                        var size = g.MeasureString(line, font);
-                        if (size.Width > maxWidth) maxWidth = size.Width;
-                        if (size.Height > lineHeight) lineHeight = size.Height;
-                    }
-                    int pad = 10;
-                    int lineH = (int)Math.Ceiling(lineHeight) + 3;
-                    int boxW = Math.Min(imageWidth, (int)Math.Ceiling(maxWidth) + pad * 2);
-                    int boxH = pad * 2 + lineH * lines.Length;
-                    using (var bg = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
-                        g.FillRectangle(bg, 0, 0, boxW, boxH);
+                    int pad = 8;
+                    int lineH = (int)Math.Ceiling(font.GetHeight(g)) + 2;
+                    using (var shadow = new SolidBrush(Color.FromArgb(180, 0, 0, 0)))
                     using (var brush = new SolidBrush(Color.White))
                     {
                         for (int i = 0; i < lines.Length; i++)
-                            g.DrawString(lines[i], font, brush, pad, pad + i * lineH);
+                        {
+                            float y = pad + i * lineH;
+                            g.DrawString(lines[i], font, shadow, pad + 1, y + 1);
+                            g.DrawString(lines[i], font, brush, pad, y);
+                        }
                     }
                 }
             }

@@ -98,14 +98,18 @@ body.locked .arc-lock{display:flex}
 .arc-shot img{display:block;width:100%;height:120px;object-fit:contain;background:#0f172a}
 .arc-shot .cap{padding:7px 9px;font-size:11px;color:#475467;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .arc-shot .cap small{display:block;color:#98a2b3;font-size:10px;margin-top:2px}
-.arc-img{display:block;max-width:100%;height:auto;margin:0 auto;border-radius:8px;box-shadow:0 10px 28px rgba(17,24,39,.18)}
-.arc-modal{position:fixed;inset:0;background:rgba(17,24,39,.55);display:none;align-items:center;justify-content:center;z-index:20;padding:24px}
+.arc-img{display:block;max-width:none;width:auto;height:auto;margin:0 auto;border-radius:8px;box-shadow:0 10px 28px rgba(17,24,39,.18)}
+.arc-modal{position:fixed;inset:0;background:rgba(17,24,39,.55);display:none;align-items:center;justify-content:center;z-index:20;padding:18px}
 .arc-modal.show{display:flex}
-.arc-modal-card{width:min(900px,100%);max-height:86vh;background:#fff;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.25)}
-.arc-modal-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid #e8edf4}
-.arc-modal-head b{font-size:14px}
-.arc-modal-head button{border:0;background:#f1f4f9;border-radius:6px;width:28px;height:28px;font-size:18px;cursor:pointer;color:#667085}
-.arc-modal-body{padding:16px 18px;overflow:auto;background:#fbfcfe}
+.arc-modal-card{width:min(1400px,96vw);max-height:92vh;background:#fff;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.25)}
+.arc-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid #e8edf4}
+.arc-modal-head b{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arc-modal-head button{border:0;background:#f1f4f9;border-radius:6px;width:28px;height:28px;font-size:18px;cursor:pointer;color:#667085;flex-shrink:0}
+.arc-zoom{display:none;align-items:center;gap:5px;margin-left:auto}
+.arc-zoom button{width:auto;min-width:28px;height:28px;padding:0 8px;font-size:12px;color:#344054}
+.arc-zoom button:hover{background:#e8effa;color:#2160c4}
+.arc-zoom #arc-zoom-label{min-width:44px;text-align:center;font-size:11px;color:#667085}
+.arc-modal-body{padding:16px 18px;overflow:auto;background:#fbfcfe;flex:1;min-height:0}
 .arc-modal-body pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:Consolas,"Microsoft YaHei",monospace;font-size:12px;line-height:1.8;color:#344054}
 .arc-toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#1f2937;color:#fff;font-size:12px;padding:9px 16px;border-radius:8px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:30}
 .arc-toast.show{opacity:1}
@@ -149,7 +153,17 @@ body.locked .arc-lock{display:flex}
 
 <div class="arc-modal" id="arc-modal">
   <div class="arc-modal-card">
-    <div class="arc-modal-head"><b id="arc-modal-title">归档文件</b><button type="button" id="arc-modal-close">×</button></div>
+    <div class="arc-modal-head">
+      <b id="arc-modal-title">归档文件</b>
+      <div class="arc-zoom" id="arc-zoom">
+        <button type="button" data-zoom-out title="缩小">−</button>
+        <span id="arc-zoom-label">100%</span>
+        <button type="button" data-zoom-in title="放大">+</button>
+        <button type="button" data-zoom-fit>适应窗口</button>
+        <button type="button" data-zoom-reset>1:1</button>
+      </div>
+      <button type="button" id="arc-modal-close">×</button>
+    </div>
     <div class="arc-modal-body"><pre id="arc-preview"></pre></div>
   </div>
 </div>

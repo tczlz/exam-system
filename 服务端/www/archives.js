@@ -17,6 +17,8 @@
   var listEl = $('arc-list'), detailEl = $('arc-detail'), emptyEl = $('arc-empty');
   var summaryEl = $('arc-summary'), countEl = $('arc-count');
   var modal = $('arc-modal'), previewEl = $('arc-preview'), modalTitle = $('arc-modal-title');
+  var zoomBox = $('arc-zoom'), zoomLabel = $('arc-zoom-label');
+  var shotZoom = { nw: 0, nh: 0, scale: 1, fit: 1, title: '' };
 
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -302,8 +304,49 @@
     if (!w) toast('浏览器拦截了新窗口，请允许后重试');
   }
 
+  function hideArchiveZoom() {
+    if (zoomBox) zoomBox.style.display = 'none';
+    shotZoom = { nw: 0, nh: 0, scale: 1, fit: 1, title: '' };
+  }
+
+  function applyArchiveZoom(scale) {
+    var img = previewEl.querySelector('img.arc-img');
+    if (!img || !shotZoom.nw) return;
+    scale = Math.max(0.1, Math.min(4, scale));
+    shotZoom.scale = scale;
+    img.style.width = Math.round(shotZoom.nw * scale) + 'px';
+    img.style.height = Math.round(shotZoom.nh * scale) + 'px';
+    if (zoomLabel) zoomLabel.textContent = Math.round(scale * 100) + '%';
+  }
+
+  function setupArchiveZoom(img, title) {
+    function run() {
+      if (!img.naturalWidth || !img.naturalHeight) return;
+      shotZoom.nw = img.naturalWidth;
+      shotZoom.nh = img.naturalHeight;
+      shotZoom.title = title || '归档截图';
+      modalTitle.textContent = shotZoom.title + ' · ' + shotZoom.nw + '×' + shotZoom.nh;
+      var body = previewEl.parentElement;
+      var availW = Math.max(280, body.clientWidth > 200 ? body.clientWidth - 36 : window.innerWidth - 80);
+      var availH = Math.max(220, Math.round(window.innerHeight * 0.76) - 40);
+      var high = shotZoom.nw > availW || shotZoom.nh > availH;
+      shotZoom.fit = Math.min(1, availW / shotZoom.nw, availH / shotZoom.nh);
+      if (high) {
+        zoomBox.style.display = 'flex';
+        applyArchiveZoom(1); // 默认按原始分辨率显示
+      } else {
+        zoomBox.style.display = 'none';
+        img.style.width = '';
+        img.style.height = '';
+      }
+    }
+    if (img.complete && img.naturalWidth) run();
+    else img.onload = run;
+  }
+
   async function previewRecord(id, name) {
     modalTitle.textContent = name;
+    hideArchiveZoom();
     previewEl.textContent = '正在读取…';
     modal.classList.add('show');
     try {
@@ -316,6 +359,7 @@
 
   async function previewBackup(sessionId, kind, path) {
     modalTitle.textContent = path;
+    hideArchiveZoom();
     previewEl.textContent = '正在读取…';
     modal.classList.add('show');
     try {
@@ -328,9 +372,12 @@
   }
 
   function previewArchiveImage(kind, path, title) {
+    hideArchiveZoom();
     modalTitle.textContent = title || '归档截图';
     previewEl.innerHTML = '<img class="arc-img" alt="" src="' + esc(archiveImageUrl(kind, path)) + '">';
     modal.classList.add('show');
+    var img = previewEl.querySelector('img.arc-img');
+    if (img) setupArchiveZoom(img, title);
   }
 
   listEl.addEventListener('click', function (e) {
@@ -354,9 +401,19 @@
   });
   $('arc-search').addEventListener('input', function (e) { state.keyword = e.target.value; renderList(); });
   $('btn-refresh').addEventListener('click', function () { loadList(); });
-  $('arc-modal-close').addEventListener('click', function () { modal.classList.remove('show'); });
-  modal.addEventListener('click', function (e) { if (e.target === modal) modal.classList.remove('show'); });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') modal.classList.remove('show'); });
+  $('arc-modal-close').addEventListener('click', function () { modal.classList.remove('show'); hideArchiveZoom(); });
+  modal.addEventListener('click', function (e) { if (e.target === modal) { modal.classList.remove('show'); hideArchiveZoom(); } });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { modal.classList.remove('show'); hideArchiveZoom(); } });
+  if (zoomBox) {
+    zoomBox.addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (!b) return;
+      if (b.hasAttribute('data-zoom-in')) applyArchiveZoom(shotZoom.scale + 0.1);
+      else if (b.hasAttribute('data-zoom-out')) applyArchiveZoom(shotZoom.scale - 0.1);
+      else if (b.hasAttribute('data-zoom-fit')) applyArchiveZoom(shotZoom.fit || 1);
+      else if (b.hasAttribute('data-zoom-reset')) applyArchiveZoom(1);
+    });
+  }
 
   function initLock() {
     var pwd = $('arc-lock-pwd'), btn = $('arc-lock-btn');
