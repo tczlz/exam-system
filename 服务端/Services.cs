@@ -438,7 +438,7 @@ namespace ExamSystem.Server
         }
 
         /// <summary>
-        /// 生成某个阶段的独立备份包：数据库快照 + 本场答案归档 + 违规截屏 + 登录截图 + 原始文件。
+        /// 生成某个阶段的独立备份包：数据库快照 + 本次考试答案归档 + 违规截屏 + 登录截图 + 原始文件。
         /// 备份文件全部设为只读，供考试完成和阅卷完成两个阶段分别留存。
         /// </summary>
         public static string CreateSessionBundle(int sessionId, string phase, string subDir, string tag)
@@ -450,7 +450,7 @@ namespace ExamSystem.Server
                 var dbFile = DbSnapshot(subDir, tag);
                 var manifest = new StringBuilder();
                 manifest.AppendLine("归档阶段\t" + phase);
-                manifest.AppendLine("场次\tS" + sessionId.ToString("D3"));
+                manifest.AppendLine("考试\tS" + sessionId.ToString("D3"));
                 manifest.AppendLine("生成时间\t" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
                 manifest.AppendLine("文件\t大小\tSHA256");
                 if (!string.IsNullOrEmpty(dbFile))

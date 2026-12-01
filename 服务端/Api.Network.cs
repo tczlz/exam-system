@@ -28,11 +28,6 @@ namespace ExamSystem.Server
             var effectiveIp = string.IsNullOrEmpty(Cfg.ServerIp) ? autoIp : Cfg.ServerIp;
             var adapters = ListAdapters(Cfg.ServerIp, effectiveIp);
 
-            var pending = Convert.ToInt32(Db.Query(
-                "SELECT COUNT(1) n FROM Sessions WHERE Code IS NOT NULL AND Code<>'' AND Status IN ('prep','scheduled')")[0]["n"]);
-            var active = Convert.ToInt32(Db.Query(
-                "SELECT COUNT(1) n FROM Sessions WHERE Status IN ('running','paused')")[0]["n"]);
-
             Ok(ctx, new Dictionary<string, object>
             {
                 { "current", new Dictionary<string, object> {
@@ -43,11 +38,7 @@ namespace ExamSystem.Server
                     { "mode", string.IsNullOrEmpty(Cfg.ServerIp) ? "auto" : "manual" },
                     { "hostName", Environment.MachineName }
                 } },
-                { "adapters", adapters },
-                { "sessions", new Dictionary<string, object> {
-                    { "pendingCodes", pending },
-                    { "active", active }
-                } }
+                { "adapters", adapters }
             });
         }
 
@@ -84,10 +75,10 @@ namespace ExamSystem.Server
             int refreshed = 0, skipped = 0;
             if (refreshCodes)
             {
-                var pending = Db.Query("SELECT Id FROM Sessions WHERE Code IS NOT NULL AND Code<>'' AND Status IN ('prep','scheduled')");
+                var current = Db.Query("SELECT TOP 1 Id FROM Sessions WHERE Status IN ('prep','scheduled','running','paused') ORDER BY Id DESC");
                 using (var c = Db.OpenMain())
                 {
-                    foreach (var row in pending)
+                    foreach (var row in current)
                     {
                         int id = Db.Val<int>(row, "Id");
                         if (id > 255) { skipped++; continue; }
@@ -98,9 +89,7 @@ namespace ExamSystem.Server
                 }
             }
 
-            var active = Convert.ToInt32(Db.Query(
-                "SELECT COUNT(1) n FROM Sessions WHERE Status IN ('running','paused')")[0]["n"]);
-            Db.Log("网络地址改为 " + ip + (refreshCodes ? "，重算未开始考试码 " + refreshed + " 场" : ""));
+            Db.Log("网络地址改为 " + ip + (refreshCodes ? "，重算本次考试码 " + refreshed + " 个" : ""));
             Ok(ctx, new Dictionary<string, object>
             {
                 { "current", new Dictionary<string, object> {
@@ -113,7 +102,6 @@ namespace ExamSystem.Server
                 } },
                 { "refreshed", refreshed },
                 { "skipped", skipped },
-                { "active", active },
                 { "msg", "网络地址已保存" }
             });
         }

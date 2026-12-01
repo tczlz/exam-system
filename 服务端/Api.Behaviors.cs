@@ -8,17 +8,17 @@ namespace ExamSystem.Server
 {
     public static partial class Api
     {
-        /// <summary>监考页点击学号/姓名：返回该生当前场次的异常明细和可用截图。</summary>
+        /// <summary>监考页点击学号/姓名：返回该生当前考试的异常明细和可用截图。</summary>
         private static void SessionStudentBehaviors(HttpListenerContext ctx)
         {
             int sessionId = Qi(ctx, "sessionId");
             int studentId = Qi(ctx, "studentId");
-            if (sessionId <= 0 || studentId <= 0) { Fail(ctx, "缺少场次或考生"); return; }
+            if (sessionId <= 0 || studentId <= 0) { Fail(ctx, "缺少考试或考生"); return; }
 
             var stu = Db.Query(@"SELECT st.Code,st.Name
                 FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId
                 WHERE ss.SessionId=@p0 AND ss.StudentId=@p1", sessionId, studentId);
-            if (stu.Count == 0) { Fail(ctx, "该考生不在本场考试名单"); return; }
+            if (stu.Count == 0) { Fail(ctx, "该考生不在本次考试名单"); return; }
 
             var rows = Db.Query(@"SELECT b.Id,b.BType,b.Detail,b.FilePath,
                 CONVERT(NVARCHAR(20),b.Ts,120) Ts
@@ -70,7 +70,7 @@ namespace ExamSystem.Server
             string code = Qs(ctx, "code", "").Trim();
             if (sessionId <= 0 || code.Length == 0)
             {
-                WriteBehaviorHtml(ctx, "参数错误", "<div class=\"empty\">缺少场次或学号。</div>", 400);
+                WriteBehaviorHtml(ctx, "参数错误", "<div class=\"empty\">缺少考试或学号。</div>", 400);
                 return;
             }
 
@@ -79,7 +79,7 @@ namespace ExamSystem.Server
                 WHERE ss.SessionId=@p0 AND st.Code=@p1", sessionId, code);
             if (stu.Count == 0)
             {
-                WriteBehaviorHtml(ctx, "未找到考生", "<div class=\"empty\">该考生不在本场考试中。</div>", 404);
+                WriteBehaviorHtml(ctx, "未找到考生", "<div class=\"empty\">该考生不在本次考试中。</div>", 404);
                 return;
             }
 

@@ -109,7 +109,7 @@ namespace ExamSystem.Common
             }
         }
 
-        /// <summary>数据库中的 CSV 选项转成键列表；null/空表示旧场次，默认全选。</summary>
+        /// <summary>数据库中的 CSV 选项转成键列表；null/空表示旧考试，默认全选。</summary>
         public static string[] KeysFromCsv(string csv)
         {
             if (string.IsNullOrWhiteSpace(csv)) return AllKeys;

@@ -16,12 +16,12 @@ namespace ExamSystem.Common
 
         public override string ToString()
         {
-            return Ip + ":" + Port + " 场次" + Session;
+            return Ip + ":" + Port + " 考试编号" + Session;
         }
     }
 
     /// <summary>
-    /// 考试码编解码。字段：版本1bit + 端口窗口1bit + 场次8bit + 服务器IP32bit + 端口12bit + 校验6bit = 60bit，
+    /// 考试码编解码。字段：版本1bit + 端口窗口1bit + 考试8bit + 服务器IP32bit + 端口12bit + 校验6bit = 60bit，
     /// 经固定位置换后按 base32 输出 12 字符，按四位分组显示。仅用于防误读，不作为安全加密。
     /// 端口 12bit 只能表示 0~4095，故用"端口窗口"位区分：窗口 0 → 端口 = 值；窗口 1 → 端口 = 值 + 4096（支持 4096~8191）。
     /// </summary>

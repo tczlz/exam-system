@@ -53,7 +53,7 @@ dotnet build .\启动器\Launcher.csproj -c Release
 
 1. 启动 `服务端\bin\Release\net48\ExamSystem.Server.exe`。
 2. 浏览器打开 `http://localhost:8080/`，首次使用先设置教师密码。
-3. 在教师端创建题库、试卷与考试场次，获取考试码。
+3. 在教师端创建题库、试卷并发布考试，获取考试码。
 4. 启动 `客户端\bin\Release\net48\ExamSystem.Client.exe`，输入考试码、学号和密码登录。
 
 服务端首次运行会在数据目录创建 SQLite 数据库；端口、数据目录等配置见 `config.json`。

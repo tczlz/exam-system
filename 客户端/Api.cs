@@ -84,7 +84,7 @@ namespace ExamSystem.Client
             return Post("/api/client/unlock", new Dictionary<string, object> { { "pwd", pwd ?? "" } });
         }
 
-        /// <summary>第一次成功登录时上传登录界面（含服务器 IP），服务端按场次+机器只保留第一张。</summary>
+        /// <summary>第一次成功登录时上传登录界面（含服务器 IP），服务端按考试+机器只保留第一张。</summary>
         public Dictionary<string, object> ReportLoginShot(string screenshotBase64, string clientPath)
         {
             return Post("/api/client/login-shot", new Dictionary<string, object>

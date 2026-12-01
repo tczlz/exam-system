@@ -87,7 +87,7 @@
   function shotAreaHtml() {
     var groups = state.shotGroups || [];
     if (!groups.length) {
-      return '<div class="arc-empty" style="margin:20px 0;font-size:12px">本场次独立备份中没有截图文件</div>';
+      return '<div class="arc-empty" style="margin:20px 0;font-size:12px">本次考试归档备份中没有截图文件</div>';
     }
     var g = groups.filter(function (x) { return x.code === state.shotCode; })[0] || groups[0];
     var tabs = '';
@@ -139,7 +139,7 @@
     countEl.textContent = items.length + ' / ' + state.sessions.length;
     if (!items.length) {
       listEl.innerHTML = '<div class="arc-empty" style="margin:36px 10px;font-size:12px">' +
-        (state.sessions.length ? '没有匹配的场次' : '暂无归档场次') + '</div>';
+        (state.sessions.length ? '没有匹配的考试' : '暂无考试归档') + '</div>';
       return;
     }
     listEl.innerHTML = items.map(function (s) {
@@ -148,7 +148,7 @@
       if (Number(s.ExamRecords || 0) > 0) badges += '<span class="badge">考试 ' + s.ExamRecords + '</span>';
       if (Number(s.ReviewRecords || 0) > 0) badges += '<span class="badge review">阅卷 ' + s.ReviewRecords + '</span>';
       return '<button class="arc-session' + (Number(s.Id) === state.selected ? ' active' : '') +
-        '" data-session="' + s.Id + '"><div class="t">' + esc(s.Name || ('场次 ' + s.Id)) +
+        '" data-session="' + s.Id + '"><div class="t">' + esc(s.Name || ('考试 ' + s.Id)) +
         '</div><div class="s">' + esc(s.PaperName || '未关联试卷') + ' · ' + s.Records + ' 条记录' +
         '<br>' + (badges || '<span style="color:#98a2b3">仅独立备份</span>') + '</div></button>';
     }).join('');
@@ -157,10 +157,12 @@
   function renderDetail(d) {
     state.detail = d;
     var s = d.session || {};
+    var statusNames = { prep: '未开始', scheduled: '待开考', running: '进行中', paused: '已暂停', finished: '已收卷', archived: '已完成', cleared: '已清场' };
+    var statusText = statusNames[s.Status] || s.Status || '—';
     var records = d.records || [];
     var backups = d.backups || [];
-    var html = '<div class="arc-detail-head"><h2>' + esc(s.Name || ('场次 ' + s.Id)) + '</h2>' +
-      '<div class="meta">试卷：' + esc(s.PaperName || '—') + '　状态：' + esc(s.Status || '—') +
+    var html = '<div class="arc-detail-head"><h2>' + esc(s.Name || ('考试 ' + s.Id)) + '</h2>' +
+      '<div class="meta">试卷：' + esc(s.PaperName || '—') + '　状态：' + esc(statusText) +
       '<br>考试归档：<b>' + esc(s.ExamArchiveAt || '未归档') + '</b>　阅卷归档：<b>' + esc(s.ReviewArchiveAt || '未归档') + '</b>' +
       '<br>共 ' + records.length + ' 条考生归档记录，' + backups.length + ' 份独立备份。所有文件只读，不会修改原始归档。</div></div>';
 
@@ -187,7 +189,7 @@
 
     html += '<div class="arc-section-title">考生归档 <span class="line"></span></div>';
     if (!records.length) {
-      html += '<div class="arc-empty" style="margin:26px 0;font-size:12px">本场次没有考生归档记录</div>';
+      html += '<div class="arc-empty" style="margin:26px 0;font-size:12px">本次考试没有考生归档记录</div>';
     } else {
       html += records.map(function (r) {
         var files = (r.Files || []).map(function (f) {
@@ -249,7 +251,7 @@
     renderList();
     detailEl.classList.add('hidden');
     emptyEl.classList.remove('hidden');
-    emptyEl.innerHTML = '<div class="big">▤</div>正在读取该场次归档…';
+    emptyEl.innerHTML = '<div class="big">▤</div>正在读取该考试归档…';
     try {
       var d = await api('/api/archive/detail?sessionId=' + encodeURIComponent(id));
       if (state.selected !== Number(id)) return;
@@ -272,7 +274,7 @@
         s.ReviewRecords = Number(s.ReviewRecords || 0);
         return s;
       });
-      summaryEl.textContent = '共 ' + state.sessions.length + ' 个场次 · ' + (d.totalRecords || 0) + ' 条归档记录 · 只读';
+      summaryEl.textContent = '共 ' + state.sessions.length + ' 条考试归档 · ' + (d.totalRecords || 0) + ' 条归档记录 · 只读';
       renderList();
       if (state.sessions.length) {
         var first = state.sessions[0].Id;

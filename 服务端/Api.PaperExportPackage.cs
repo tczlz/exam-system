@@ -66,7 +66,7 @@ namespace ExamSystem.Server
                     JOIN Students st ON st.Id=ss.StudentId
                     LEFT JOIN Classes cl ON cl.Id=st.ClassId
                     WHERE ss.SessionId=@p0 ORDER BY st.Code", sessionId);
-                if (students.Count == 0) { ExportError(ctx, "本场考试暂无考生"); return; }
+                if (students.Count == 0) { ExportError(ctx, "本次考试暂无考生"); return; }
 
                 var zipBytes = BuildPackageZip(pd, students, format, out error);
                 if (zipBytes == null) { ExportError(ctx, error); return; }
@@ -101,7 +101,7 @@ namespace ExamSystem.Server
 
             var snaps = Db.Query(@"SELECT QuestionId,Seq,QType,DisplayName,SectionName,Stem,OptionsJson,AnswerJson,Score
                 FROM Snapshots WHERE SessionId=@p0 ORDER BY Seq", sessionId);
-            if (snaps.Count == 0) { error = "本场考试还没有试卷快照，暂时无法导出"; return null; }
+            if (snaps.Count == 0) { error = "本次考试还没有试卷快照，暂时无法导出"; return null; }
 
             var blocks = new List<ExportSection>();
             foreach (var sn in snaps)
@@ -192,7 +192,7 @@ namespace ExamSystem.Server
             }
             data["blocks"] = blocks;
 
-            // 批量读取本场全部作答、评分和附件，按考生分组，避免每个考生 3 次查询。
+            // 批量读取本次考试全部作答、评分和附件，按考生分组，避免每个考生 3 次查询。
             int sessionId = Db.Val<int>(pd.Session, "Id");
             var answerRows = Db.Query("SELECT StudentId,QuestionId,AnswerJson FROM Answers WHERE SessionId=@p0", sessionId);
             var answersByStudent = new Dictionary<int, Dictionary<int, Dictionary<string, object>>>();

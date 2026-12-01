@@ -6,7 +6,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png">
 <link rel="icon" type="image/png" sizes="64x64" href="/icon-64.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=20261201g">
+<link rel="stylesheet" href="style.css?v=20261201h">
 </head>
 <body>
 
@@ -238,10 +238,10 @@
           <div id="exam-cheat-bar" class="monitor-cheat-bar on hidden" style="margin-top:14px">
             <div class="monitor-cheat-copy">
               <b>作弊监控</b>
-              <span class="hint" id="exam-cheat-monitor-desc">浏览器、文档、USB、远程控制、通讯软件、虚拟机检测</span>
+              <span class="hint" id="exam-cheat-monitor-desc">浏览器、文档、USB、远程控制、通讯软件、虚拟机、人工智能客户端检测</span>
             </div>
             <div class="monitor-switch-wrap">
-              <button type="button" class="monitor-switch on" id="btn-exam-cheat-monitor" onclick="toggleCheatMonitor(EXAM.sessionId)" aria-pressed="true" aria-label="开启或关闭本场作弊监控" title="控制浏览器、文档、USB、远程控制、通讯软件和虚拟机检测">
+              <button type="button" class="monitor-switch on" id="btn-exam-cheat-monitor" onclick="toggleCheatMonitor(EXAM.sessionId)" aria-pressed="true" aria-label="开启或关闭本次考试作弊监控" title="控制浏览器、文档、USB、远程控制、通讯软件、虚拟机和人工智能客户端检测">
                 <span class="monitor-switch-knob"></span>
               </button>
               <span class="monitor-switch-text on" id="exam-cheat-monitor-text">已开启</span>
@@ -267,10 +267,10 @@
           <div class="monitor-cheat-bar on" id="monitor-cheat-bar">
             <div class="monitor-cheat-copy">
               <b>作弊监控</b>
-              <span class="hint" id="cheat-monitor-desc">浏览器、文档、USB、远程控制、通讯软件、虚拟机检测</span>
+              <span class="hint" id="cheat-monitor-desc">浏览器、文档、USB、远程控制、通讯软件、虚拟机、人工智能客户端检测</span>
             </div>
             <div class="monitor-switch-wrap">
-              <button type="button" class="monitor-switch on" id="btn-cheat-monitor" onclick="toggleCheatMonitor()" aria-pressed="true" aria-label="开启或关闭本场作弊监控" title="控制浏览器、文档、USB、远程控制、通讯软件和虚拟机检测">
+              <button type="button" class="monitor-switch on" id="btn-cheat-monitor" onclick="toggleCheatMonitor()" aria-pressed="true" aria-label="开启或关闭本次考试作弊监控" title="控制浏览器、文档、USB、远程控制、通讯软件、虚拟机和人工智能客户端检测">
                 <span class="monitor-switch-knob"></span>
               </button>
               <span class="monitor-switch-text on" id="cheat-monitor-text">已开启</span>
@@ -325,7 +325,6 @@
           <div id="net-list" class="net-list"></div>
           <div id="net-warn" class="net-warn hidden"></div>
           <div class="net-save">
-            <label class="net-check"><input type="checkbox" id="net-refresh-codes"> 同时重新生成未开始场次的考试码</label>
             <button class="btn primary" id="btn-net-save" disabled>保存并应用</button>
           </div>
         </div>
@@ -333,18 +332,16 @@
         <div class="card" style="margin-top:14px">
           <div class="card-head">
             <h2>异常作弊选项</h2>
-            <span class="hint">选择本场考试中哪些情况算异常/作弊，可多选</span>
+            <span class="hint">选择本次考试中哪些情况算异常/作弊，可多选</span>
             <div class="btn-row"><button class="btn" id="btn-cheat-refresh">刷新</button></div>
           </div>
           <div class="cheat-option-toolbar">
-            <label>考试场次
-              <select id="cheat-option-session"></select>
-            </label>
+            <span id="cheat-option-exam" class="hint"></span>
             <span id="cheat-option-state" class="hint"></span>
           </div>
           <div class="net-help">只控制“哪些情况算异常/作弊”；作弊监控总开关仍在监考页。未勾选的情况，客户端不再触发对应监控，服务端也会忽略。</div>
           <div id="cheat-option-list" class="cheat-option-list"></div>
-          <div id="cheat-option-empty" class="empty hidden">暂无可配置的考试场次</div>
+          <div id="cheat-option-empty" class="empty hidden">尚未创建考试</div>
           <div class="net-save">
             <button class="btn" id="btn-cheat-all">全选</button>
             <button class="btn" id="btn-cheat-none">清空</button>
@@ -370,7 +367,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="app.js?v=20261201g"></script>
+<script src="app.js?v=20261201h"></script>
 </body>
 </html>
 

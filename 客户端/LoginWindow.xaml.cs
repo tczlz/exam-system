@@ -95,13 +95,13 @@ namespace ExamSystem.Client
 
                 if (ClientApi.B(st, "submitted"))
                 {
-                    MessageBox.Show("你已在本场考试中交卷，无法再次进入。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                    MessageBox.Show("你已在本次考试中交卷，无法再次进入。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
                 var status = ClientApi.S(st, "status");
                 if (status == "finished" || status == "archived" || status == "cleared")
                 {
-                    MessageBox.Show("本场考试已结束。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                    MessageBox.Show("本次考试已结束。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
 

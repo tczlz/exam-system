@@ -107,7 +107,7 @@ namespace ExamSystem.Client
             {
                 _paused = true;
                 SetExamLocked(true);
-                ShowMask("考试已暂停", "监考教师暂停了本场考试，恢复后计时继续");
+                ShowMask("考试已暂停", "监考教师暂停了本次考试，恢复后计时继续");
                 _poll.Start();
                 await CheckStateAsync();
                 return;
@@ -180,7 +180,7 @@ namespace ExamSystem.Client
                     SetExamLocked(true);
                     int rem = ClientApi.I(st, "remaining", -1);
                     if (rem >= 0) { _remaining = rem; UpdateTimerText(); }
-                    ShowMask("考试已暂停", "监考教师暂停了本场考试，恢复后计时继续");
+                    ShowMask("考试已暂停", "监考教师暂停了本次考试，恢复后计时继续");
                 }
                 else if (status == "finished" || status == "archived" || status == "cleared")
                 {
@@ -189,7 +189,7 @@ namespace ExamSystem.Client
                     _activities.Stop();
                     _devices.Stop();
                     SetExamLocked(true);
-                    MaskTitle.Text = "本场考试已结束";
+                    MaskTitle.Text = "本次考试已结束";
                     MaskSub.Text = "监考教师已收卷，你的作答以服务端记录为准";
                     Mask.Visibility = Visibility.Visible;
                 }
@@ -213,13 +213,13 @@ namespace ExamSystem.Client
                 {
                     _poll.Stop();
                     MaskTitle.Text = "你已交卷";
-                    MaskSub.Text = "本场考试已锁定，无需再次作答";
+                    MaskSub.Text = "本次考试已锁定，无需再次作答";
                 }
                 else if (ClientApi.S(st, "status") == "paused")
                 {
                     _paused = true;
                     SetExamLocked(true);
-                    ShowMask("考试已暂停", "监考教师暂停了本场考试，恢复后计时继续");
+                    ShowMask("考试已暂停", "监考教师暂停了本次考试，恢复后计时继续");
                 }
                 else if (ClientApi.S(st, "status") == "running")
                 {
@@ -1324,7 +1324,7 @@ namespace ExamSystem.Client
                 }
             }
 
-            MessageBox.Show("本场考试已由监考教师结束，你的作答已随服务端记录提交。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("本次考试已由监考教师结束，你的作答已随服务端记录提交。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
             Close();
         }
 
@@ -1413,7 +1413,7 @@ namespace ExamSystem.Client
                 e.Cancel = true;
                 return;
             }
-            var r = MessageBox.Show("确定退出考试？退出后本场作答可能无法继续。",
+            var r = MessageBox.Show("确定退出考试？退出后本次考试作答可能无法继续。",
                 "确认退出", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
             if (r != MessageBoxResult.OK) { e.Cancel = true; return; }
             e.Cancel = true;

@@ -363,22 +363,11 @@ function renderNetwork(d) {
   if (c.serverIp && !adapters.some(a => a.ip === c.serverIp && a.canUse)) {
     warns.push(`当前固定的 <b>${esc(c.serverIp)}</b> 不在本机可用的物理网卡上，可能已经失效。`);
   }
-  if (d.sessions && d.sessions.active) {
-    warns.push(`有 <b>${d.sessions.active}</b> 场进行中或暂停的考试，它们仍会使用旧考试码地址；新地址从下一场开始生效。`);
-  }
-  if (d.sessions && d.sessions.pendingCodes) {
-    warns.push(`有 <b>${d.sessions.pendingCodes}</b> 场未开始的考试已生成考试码；勾选下方选项后保存会一并重算，已打印的旧码将失效。`);
-  }
   const warnBox = $('#net-warn');
   warnBox.classList.toggle('hidden', warns.length === 0);
-  warnBox.classList.toggle('danger', !!(d.sessions && d.sessions.active) ||
-    !!(c.serverIp && !adapters.some(a => a.ip === c.serverIp && a.canUse)));
+  warnBox.classList.toggle('danger', !!(c.serverIp && !adapters.some(a => a.ip === c.serverIp && a.canUse)));
   warnBox.innerHTML = warns.map(w => `<div>${w}</div>`).join('');
 
-  const codes = $('#net-refresh-codes');
-  const pending = (d.sessions && d.sessions.pendingCodes) || 0;
-  codes.disabled = pending === 0;
-  codes.checked = pending > 0;
   $('#btn-net-save').disabled = !selected;
 }
 async function loadNetwork() {
@@ -400,12 +389,11 @@ async function saveNetwork() {
   try {
     const d = await api('/api/network', {
       serverIp: pick.value,
-      refreshCodes: $('#net-refresh-codes').checked
+      refreshCodes: true
     });
     $('#side-foot').innerHTML = '本机地址 ' + esc(d.current.effectiveIp) + ':' + d.current.port;
     let msg = '网络地址已保存';
-    if (d.refreshed) msg += '，已重算 ' + d.refreshed + ' 场考试码';
-    if (d.active) msg += '；进行中的考试仍使用旧地址';
+    if (d.refreshed) msg += '，本次考试码已更新';
     toast(msg, 3200);
     await loadNetwork();
   } catch (e) {
@@ -416,37 +404,24 @@ async function saveNetwork() {
 }
 
 /* ---------- 异常作弊选项 ---------- */
-const CHEAT_STATUS_NAMES = {
-  prep: '未开始', scheduled: '待开考', running: '进行中', paused: '已暂停',
-  finished: '已收卷', archived: '已完成', cleared: '已清场'
-};
 async function loadCheatOptionsPage() {
-  const sel = $('#cheat-option-session');
-  if (!sel) return;
+  const examLabel = $('#cheat-option-exam');
   try {
-    if (!EXAM.sessionId) {
-      try { await ensureExam(); } catch (e) { }
-    }
-    const d = await api('/api/session/list', undefined, 'GET');
-    const list = d.list || [];
-    if (!list.length) {
-      sel.innerHTML = '';
+    await ensureExam();
+    const sid = Number(EXAM.sessionId || 0);
+    if (!sid) {
+      if (examLabel) examLabel.textContent = '尚未创建考试';
       $('#cheat-option-list').innerHTML = '';
       $('#cheat-option-empty').classList.remove('hidden');
       $('#cheat-option-state').textContent = '';
       $('#btn-cheat-save').disabled = true;
       return;
     }
+    if (examLabel) examLabel.textContent = '本次考试：' + (EXAM.sessionName || EXAM.paperName || '未命名');
     $('#cheat-option-empty').classList.add('hidden');
-    const keep = Number(sel.value || 0);
-    const preferred = list.some(s => Number(s.Id) === keep) ? keep
-      : (list.some(s => Number(s.Id) === Number(EXAM.sessionId)) ? Number(EXAM.sessionId) : Number(list[0].Id));
-    sel.innerHTML = list.map(s =>
-      `<option value="${Number(s.Id)}">#${Number(s.Id)} ${esc(s.Name)}（${esc(CHEAT_STATUS_NAMES[s.Status] || s.Status)}）</option>`
-    ).join('');
-    sel.value = String(preferred);
-    await loadCheatOptions(preferred);
+    await loadCheatOptions(sid);
   } catch (e) {
+    if (examLabel) examLabel.textContent = '';
     $('#cheat-option-list').innerHTML = '';
     $('#cheat-option-empty').classList.remove('hidden');
     $('#cheat-option-empty').textContent = '读取异常作弊选项失败：' + e.message;
@@ -467,7 +442,7 @@ function renderCheatOptions() {
   const list = $('#cheat-option-list');
   const items = CHEAT_OPTIONS_META.items || [];
   if (!items.length) {
-    list.innerHTML = '<div class="empty">该场次没有可配置的选项</div>';
+    list.innerHTML = '<div class="empty">本次考试没有可配置的选项</div>';
     $('#btn-cheat-save').disabled = true;
     return;
   }
@@ -507,9 +482,9 @@ function setCheatOptionAll(on) {
 }
 async function saveCheatOptions() {
   const sid = Number(CHEAT_OPTIONS_META.sessionId || 0);
-  if (!sid) { toast('请先选择考试场次'); return; }
+  if (!sid) { toast('尚未创建考试'); return; }
   const keys = Array.from($('#cheat-option-list').querySelectorAll('.cheat-option-chk:checked')).map(c => c.dataset.key);
-  if (!keys.length && !confirm('当前没有勾选任何异常/作弊情况。保存后本场将不再把任何情况判为异常/作弊，确定保存吗？')) return;
+  if (!keys.length && !confirm('当前没有勾选任何异常/作弊情况。保存后本次考试将不再把任何情况判为异常/作弊，确定保存吗？')) return;
   const btn = $('#btn-cheat-save');
   btn.disabled = true;
   try {
@@ -2614,10 +2589,10 @@ async function openParticipantPicker(mode, sessionId, onConfirm) {
   PART_KEYWORD = '';
   PART_ON_CONFIRM = onConfirm;
   const isCreate = mode === 'create';
-  showModal(isCreate ? '选择参考学生' : '添加学生到本场', `
+  showModal(isCreate ? '选择参考学生' : '添加学生到本次考试', `
     <div class="hint" id="part-hint">${isCreate
-      ? '只有选中的学生可以登录本场考试。创建后还可以在考试页继续添加。'
-      : '只显示尚未在本场名单中的学生；添加后本场开始/结束时间不变。'}</div>
+      ? '只有选中的学生可以登录本次考试。创建后还可以在考试页继续添加。'
+      : '只显示尚未在本次考试名单中的学生；添加后本次考试开始/结束时间不变。'}</div>
     <div class="pe-pick-head">
       <input id="part-keyword" placeholder="搜索学号、姓名或班级" oninput="partFilter(this.value)">
       <button type="button" class="btn mini" id="btn-part-all" onclick="togglePartAll()">全选 / 取消</button>
@@ -2625,7 +2600,7 @@ async function openParticipantPicker(mode, sessionId, onConfirm) {
     </div>
     <div id="part-list" class="pe-pick-list" style="max-height:52vh"></div>
     <div class="btn-row">
-      <button type="button" class="btn primary" id="btn-part-confirm" onclick="confirmParticipantPicker()" disabled>${isCreate ? '确认并创建考试' : '加入本场考试'}</button>
+      <button type="button" class="btn primary" id="btn-part-confirm" onclick="confirmParticipantPicker()" disabled>${isCreate ? '确认并创建考试' : '加入本次考试'}</button>
       <button type="button" class="btn" onclick="closeModal()">取消</button>
     </div>`, true);
   await loadParticipantCandidates();
@@ -2645,7 +2620,7 @@ async function loadParticipantCandidates() {
     PART_LIST = list;
     renderParticipantList();
     if (hint) hint.textContent = PART_MODE === 'create'
-      ? `共 ${PART_LIST.length} 名在册学生，请选择本场参考学生；可搜索或点“全选 / 取消”。`
+      ? `共 ${PART_LIST.length} 名在册学生，请选择本次考试参考学生；可搜索或点“全选 / 取消”。`
       : `共有 ${PART_LIST.length} 名可添加学生；添加后考试时间不变。`;
   } catch (e) {
     box.innerHTML = '<div class="empty">读取学生失败：' + esc(e.message) + '</div>';
@@ -2831,7 +2806,7 @@ async function saveExamSchedule(id) {
 
 async function pauseSession(id) {
   id = Number(id || EXAM.sessionId || 0);
-  if (!confirm('暂停本场考试？所有考生将锁定作答，计时暂停。')) return;
+  if (!confirm('暂停本次考试？所有考生将锁定作答，计时暂停。')) return;
   try { await api('/api/session/pause', { sessionId: id }); toast('考试已暂停'); await loadExamPanel(); } catch (e) { toast(e.message); }
 }
 
@@ -2893,7 +2868,7 @@ async function finishSession(id) {
 async function restartSession(id) {
   id = Number(id || EXAM.sessionId || 0);
   if (!id) { toast('尚未初始化考试'); return; }
-  if (!confirm('清空本场作答、评分和快照，保留试卷和考生？')) return;
+  if (!confirm('清空本次考试作答、评分和快照，保留试卷和考生？')) return;
   try {
     await api('/api/session/restart', { sessionId: id });
     toast('已重新准备，可以开始考试');
@@ -3031,7 +3006,7 @@ function paintCheatSwitch(btn, text, bar, desc) {
   if (bar) bar.classList.toggle('off', !MONITOR_CHEAT_ON);
   if (desc) desc.textContent = MONITOR_CHEAT_ON
     ? '浏览器、文档、USB、远程控制、通讯软件、虚拟机、人工智能客户端检测'
-    : '本场环境检测已停止，不会因上述行为自动锁定';
+    : '本次考试环境检测已停止，不会因上述行为自动锁定';
   if (text) {
     text.textContent = MONITOR_SWITCH_BUSY ? '处理中' : (MONITOR_CHEAT_ON ? '已开启' : '已关闭');
     text.className = 'monitor-switch-text' + (MONITOR_SWITCH_BUSY ? ' busy' : (MONITOR_CHEAT_ON ? ' on' : ' off'));
@@ -3045,10 +3020,10 @@ function renderCheatMonitorSwitch() {
 
 async function toggleCheatMonitor(sessionId) {
   const targetId = Number(sessionId || MONITOR_ID || EXAM.sessionId || 0);
-  if (!targetId) { toast('请先打开一场考试'); return; }
+  if (!targetId) { toast('请先打开考试'); return; }
   if (MONITOR_SWITCH_BUSY) return;
   const next = !MONITOR_CHEAT_ON;
-  if (!next && !confirm('关闭本场作弊监控？\n关闭后考试端不再检测浏览器、文档、USB、远程控制、通讯软件、虚拟机和人工智能客户端，也不会因此自动锁定答题。\n中途退出和登录别人账号仍会按“异常作弊选项”记录。')) return;
+  if (!next && !confirm('关闭本次考试作弊监控？\n关闭后考试端不再检测浏览器、文档、USB、远程控制、通讯软件、虚拟机和人工智能客户端，也不会因此自动锁定答题。\n中途退出和登录别人账号仍会按“异常作弊选项”记录。')) return;
   MONITOR_SWITCH_BUSY = true;
   renderCheatMonitorSwitch();
   try {
@@ -3449,7 +3424,7 @@ function renderGradingPanel() {
   if (!box) return;
   box.innerHTML = `<div style="padding:10px 12px;border:1px solid #e5e7eb;border-radius:8px;background:#fafafa">
     <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px">
-      <b>评卷设置</b><span class="hint">本场统一使用，保存后立即重算已交卷考生</span>
+      <b>评卷设置</b><span class="hint">本次考试统一使用，保存后立即重算已交卷考生</span>
     </div>
     <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
       <label style="display:flex;align-items:center;gap:6px">
@@ -4111,7 +4086,6 @@ function init() {
   $('#btn-cheat-all').onclick = () => setCheatOptionAll(true);
   $('#btn-cheat-none').onclick = () => setCheatOptionAll(false);
   $('#btn-cheat-save').onclick = saveCheatOptions;
-  $('#cheat-option-session').onchange = e => loadCheatOptions(Number(e.target.value || 0)).catch(err => toast(err.message, 3500));
   $('#modal-close').onclick = closeModal;
   syncPageActionStates();
 }

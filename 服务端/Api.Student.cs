@@ -133,7 +133,7 @@ namespace ExamSystem.Server
             if (rows.Count == 0) { Fail(ctx, "班级不存在"); return; }
             if (Db.Val<string>(rows[0], "Status") == "deleted") { Ok(ctx, null); return; }
             var running = CountClassInRunningSession(id);
-            if (running > 0) { Fail(ctx, "该班级有考生正在进行中的考试，请先结束场次再删除"); return; }
+            if (running > 0) { Fail(ctx, "该班级有考生正在进行中的考试，请先结束考试再删除"); return; }
 
             using (var c = Db.OpenMain())
             {
@@ -157,7 +157,7 @@ namespace ExamSystem.Server
                 var ids = new List<int>();
                 foreach (var s in Db.Query(c, "SELECT Id FROM Students WHERE ClassId=@p0", id)) ids.Add(Db.Val<int>(s, "Id"));
                 foreach (var sid in ids)
-                    if (InLiveSession(c, sid)) { Fail(ctx, "该班级有考生正在进行或待开考的场次，请先结束场次再彻底清空"); return; }
+                    if (InLiveSession(c, sid)) { Fail(ctx, "该班级有考生正在进行或待开考的考试，请先结束考试再彻底清空"); return; }
                 PurgeStudents(c, ids);
                 Db.Exec(c, "DELETE FROM Classes WHERE Id=@p0", id);
                 Db.Log("彻底清空班级 " + Db.Val<string>(rows[0], "Name") + "（含考生 " + ids.Count + " 人）");
@@ -303,7 +303,7 @@ namespace ExamSystem.Server
             Ok(ctx, new Dictionary<string, object> { { "restored", done } });
         }
 
-        /// <summary>彻底清空考生：物理删除考生与其全部考试数据（答卷、成绩、违规、附件），以及因此变空的场次及其试卷</summary>
+        /// <summary>彻底清空考生：物理删除考生与其全部考试数据（答卷、成绩、违规、附件），以及因此变空的考试及其试卷</summary>
         private static void StudentPurge(HttpListenerContext ctx)
         {
             var ids = IDS(Body(ctx));
@@ -311,7 +311,7 @@ namespace ExamSystem.Server
             using (var c = Db.OpenMain())
             {
                 foreach (var id in ids)
-                    if (InLiveSession(c, id)) { Fail(ctx, "选中的考生里有正在进行或待开考的场次，请先结束场次再彻底清空"); return; }
+                    if (InLiveSession(c, id)) { Fail(ctx, "选中的考生里有正在进行或待开考的考试，请先结束考试再彻底清空"); return; }
                 PurgeStudents(c, ids);
                 Db.Log("彻底清空考生 " + ids.Count + " 人");
             }
@@ -495,7 +495,7 @@ namespace ExamSystem.Server
             return Convert.ToInt32(rows[0]["n"]) > 0;
         }
 
-        /// <summary>物理删除考生及其考试数据；连带清理因此空场的场次与不再被引用的试卷</summary>
+        /// <summary>物理删除考生及其考试数据；连带清理因此空场的考试与不再被引用的试卷</summary>
         internal static void PurgeStudents(SqlConnection c, List<int> ids)
         {
             if (ids == null || ids.Count == 0) return;
@@ -521,7 +521,7 @@ namespace ExamSystem.Server
                 if (p.Count > 0) paperIds.Add(Db.Val<int>(p[0], "PaperId"));
                 Db.Exec(c, "DELETE FROM Snapshots WHERE SessionId=@p0", sid);
                 Db.Exec(c, "DELETE FROM Sessions WHERE Id=@p0", sid);
-                Db.Log("场次 " + sid + " 已无考生，随考生清空一并删除");
+                Db.Log("考试 " + sid + " 已无考生，随考生清空一并删除");
             }
             foreach (var pid in paperIds)
             {
@@ -529,7 +529,7 @@ namespace ExamSystem.Server
                 if (Convert.ToInt32(used[0]["n"]) > 0) continue;
                 Db.Exec(c, "DELETE FROM PaperItems WHERE PaperId=@p0", pid);
                 Db.Exec(c, "DELETE FROM Papers WHERE Id=@p0", pid);
-                Db.Log("试卷 " + pid + " 已无场次引用，随清空一并删除");
+                Db.Log("试卷 " + pid + " 已无考试引用，随清空一并删除");
             }
         }
     }

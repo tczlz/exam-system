@@ -376,8 +376,9 @@ namespace ExamSystem.Server
             var running = Convert.ToInt32(Db.Query("SELECT COUNT(1) n FROM Sessions WHERE Status='running'")[0]["n"]);
             var scored = Convert.ToInt32(Db.Query("SELECT COUNT(1) n FROM Scores")[0]["n"]);
             var recent = Db.Query("SELECT TOP 5 Id,Name,Status,Mode,StartAt,EndAt FROM Sessions ORDER BY Id DESC");
-            var paper = Db.Query("SELECT TOP 1 Id,Name,TotalScore,Status FROM Papers ORDER BY Id");
-            var session = Db.Query("SELECT TOP 1 Id,PaperId,Name,Status,Mode,StartAt,EndAt,ReviewerText,ReviewerMediaId FROM Sessions ORDER BY Id");
+            var paper = Db.Query("SELECT TOP 1 p.Id,p.Name,p.TotalScore,p.Status FROM Papers p JOIN Sessions s ON s.PaperId=p.Id ORDER BY s.Id DESC");
+            if (paper.Count == 0) paper = Db.Query("SELECT TOP 1 Id,Name,TotalScore,Status FROM Papers ORDER BY Id DESC");
+            var session = Db.Query("SELECT TOP 1 Id,PaperId,Name,Status,Mode,StartAt,EndAt,ReviewerText,ReviewerMediaId FROM Sessions ORDER BY Id DESC");
             int currentStudents = 0, currentSubmitted = 0;
             if (session.Count > 0)
             {
@@ -1216,7 +1217,7 @@ namespace ExamSystem.Server
             }
         }
 
-        // ==================== 场次 ====================
+        // ==================== 考试 ====================
 
         private static void SessionCreate(HttpListenerContext ctx)
         {
@@ -1226,7 +1227,14 @@ namespace ExamSystem.Server
             if (paper.Count == 0) { Fail(ctx, "试卷不存在"); return; }
             if (Db.Val<string>(paper[0], "Status") != "published") { Fail(ctx, "试卷尚未发布，不能安排考试"); return; }
 
-            var name = Conv.Get<string>(b, "name", "考试场次");
+            var unfinished = Db.Query("SELECT TOP 1 Id,Name FROM Sessions WHERE Status IN ('prep','scheduled','running','paused') ORDER BY Id DESC");
+            if (unfinished.Count > 0)
+            {
+                Fail(ctx, "系统为单次考试，当前考试尚未完成，不能再创建新的考试");
+                return;
+            }
+
+            var name = Conv.Get<string>(b, "name", "考试");
             var mode = Conv.Get<string>(b, "mode", "manual");
             string startAt = Conv.Get<string>(b, "startAt", null);
             string endAt = Conv.Get<string>(b, "endAt", null);
@@ -1275,7 +1283,7 @@ namespace ExamSystem.Server
                     paperId, name, mode, (object)st ?? DBNull.Value, (object)en ?? DBNull.Value, (object)s.DurationMin ?? DBNull.Value, status, s.ShuffleSmall, s.ShuffleOptions);
                 sid = Convert.ToInt32(Db.Query(c, "SELECT last_insert_rowid() id")[0]["id"]);
 
-                // 场次白名单：只绑定本次选择的在册（未删除）考生
+                // 考试白名单：只绑定本次选择的在册（未删除）考生
                 foreach (int id in target)
                 {
                     Db.Exec(c, "INSERT INTO SessionStudents(SessionId,StudentId,Seed,Status,JoinedAt) VALUES(@p0,@p1,@p2,'joined',GETDATE())",
@@ -1285,12 +1293,12 @@ namespace ExamSystem.Server
             Ok(ctx, new Dictionary<string, object> { { "sessionId", sid }, { "students", Convert.ToInt32(Db.Query("SELECT COUNT(1) n FROM SessionStudents WHERE SessionId=@p0", sid)[0]["n"]) } });
         }
 
-        /// <summary>考试过程中追加考生；不改动场次开始/结束时间，新考生沿用本场考试时间</summary>
+        /// <summary>考试过程中追加考生；不改动考试开始/结束时间，新考生沿用本次考试时间</summary>
         private static void SessionAddStudents(HttpListenerContext ctx)
         {
             var b = Body(ctx);
             int id = Conv.Get<int>(b, "sessionId", 0);
-            if (id <= 0) { Fail(ctx, "场次不存在"); return; }
+            if (id <= 0) { Fail(ctx, "考试不存在"); return; }
             var ids = new List<int>();
             foreach (var s in Conv.StrArray(b, "studentIds"))
             {
@@ -1300,10 +1308,10 @@ namespace ExamSystem.Server
             if (ids.Count == 0) { Fail(ctx, "请至少选择一名学生"); return; }
 
             var sess = Db.Query("SELECT Id,Status FROM Sessions WHERE Id=@p0", id);
-            if (sess.Count == 0) { Fail(ctx, "场次不存在"); return; }
+            if (sess.Count == 0) { Fail(ctx, "考试不存在"); return; }
             var status = Db.Val<string>(sess[0], "Status");
             if (status != "prep" && status != "scheduled" && status != "running" && status != "paused")
-            { Fail(ctx, "本场考试已结束，不能再添加学生"); return; }
+            { Fail(ctx, "本次考试已结束，不能再添加学生"); return; }
 
             int added = 0, skipped = 0;
             using (var c = Db.OpenMain())
@@ -1321,7 +1329,7 @@ namespace ExamSystem.Server
             }
             if (added == 0) { Fail(ctx, "所选学生均已在名单或不可用"); return; }
             int total = Convert.ToInt32(Db.Query("SELECT COUNT(1) n FROM SessionStudents WHERE SessionId=@p0", id)[0]["n"]);
-            Db.Log("场次 " + id + " 追加考生 " + added + " 人（考试时间不变）");
+            Db.Log("考试 " + id + " 追加考生 " + added + " 人（考试时间不变）");
             Ok(ctx, new Dictionary<string, object> { { "added", added }, { "skipped", skipped }, { "students", total } });
         }
 
@@ -1345,7 +1353,7 @@ namespace ExamSystem.Server
 
         private static void SessionList(HttpListenerContext ctx)
         {
-            var rows = Db.Query(@"SELECT s.Id,s.PaperId,s.Name,s.Mode,s.Status,s.Code,CONVERT(NVARCHAR(20),s.StartAt,120) StartAt,
+            var rows = Db.Query(@"SELECT TOP 1 s.Id,s.PaperId,s.Name,s.Mode,s.Status,s.Code,CONVERT(NVARCHAR(20),s.StartAt,120) StartAt,
                 CONVERT(NVARCHAR(20),s.EndAt,120) EndAt,s.DurationMin,s.ClearStatus,p.Name PaperName,p.TotalScore,
                 s.ShuffleSmall,s.ShuffleOptions,COALESCE(s.PausedRemainingSec,-1) PausedRemainingSec,
                 COALESCE(s.CheatMonitorEnabled,1) CheatMonitorEnabled,
@@ -1363,12 +1371,12 @@ namespace ExamSystem.Server
             var b = Body(ctx);
             int id = Conv.Get<int>(b, "sessionId", 0);
             var rows = Db.Query("SELECT Id,Status FROM Sessions WHERE Id=@p0", id);
-            if (rows.Count == 0) { Fail(ctx, "场次不存在"); return; }
-            if (id > 255) { Fail(ctx, "场次编号超过考试码 8 位的容量（255）"); return; }
+            if (rows.Count == 0) { Fail(ctx, "考试不存在"); return; }
+            if (id > 255) { Fail(ctx, "考试编号超过考试码 8 位的容量（255）"); return; }
             var ip = string.IsNullOrEmpty(Cfg.ServerIp) ? ExamCode.GetLocalIp() : Cfg.ServerIp;
             var code = ExamCode.Encode(ExamCode.CurrentVersion, id, ip, Cfg.Port);
             using (var c = Db.OpenMain()) Db.Exec(c, "UPDATE Sessions SET Code=@p0 WHERE Id=@p1", code, id);
-            Db.Log("生成考试码 场次" + id + " -> " + code);
+            Db.Log("生成考试码 考试" + id + " -> " + code);
             Ok(ctx, new Dictionary<string, object> { { "code", code }, { "ip", ip }, { "port", Cfg.Port }, { "sessionId", id } });
         }
 
@@ -1381,7 +1389,7 @@ namespace ExamSystem.Server
             Ok(ctx, new Dictionary<string, object> { { "sessionId", id }, { "msg", "已开始" } });
         }
 
-        /// <summary>设置考试开始/结束时间（未开始的场次可随时修改；保存后按开始时间自动开考）</summary>
+        /// <summary>设置考试开始/结束时间（未开始的考试可随时修改；保存后按开始时间自动开考）</summary>
         private static void SessionSchedule(HttpListenerContext ctx)
         {
             var b = Body(ctx);
@@ -1396,7 +1404,7 @@ namespace ExamSystem.Server
             if (end.Value <= DateTime.Now) { Fail(ctx, "结束时间必须晚于当前时间"); return; }
 
             var rows = Db.Query("SELECT Id,Status FROM Sessions WHERE Id=@p0", id);
-            if (rows.Count == 0) { Fail(ctx, "场次不存在"); return; }
+            if (rows.Count == 0) { Fail(ctx, "考试不存在"); return; }
             var st = Db.Val<string>(rows[0], "Status");
             if (st != "prep" && st != "scheduled")
             {
@@ -1408,7 +1416,7 @@ namespace ExamSystem.Server
                 Db.Exec(c, @"UPDATE Sessions SET Mode='window',StartAt=@p0,EndAt=@p1,Status='scheduled',
                     PausedAt=NULL,PausedRemainingSec=NULL,ExtraMinutes=0 WHERE Id=@p2",
                     start.Value, end.Value, id);
-            Db.Log("场次 " + id + " 设置考试时间 " + start.Value.ToString("yyyy-MM-dd HH:mm") + " → " + end.Value.ToString("yyyy-MM-dd HH:mm"));
+            Db.Log("考试 " + id + " 设置考试时间 " + start.Value.ToString("yyyy-MM-dd HH:mm") + " → " + end.Value.ToString("yyyy-MM-dd HH:mm"));
             Ok(ctx, new Dictionary<string, object> {
                 { "sessionId", id }, { "status", "scheduled" },
                 { "startAt", start.Value.ToString("yyyy-MM-dd HH:mm:ss") },
@@ -1429,7 +1437,7 @@ namespace ExamSystem.Server
         internal static OpResult PauseSession(int id)
         {
             var rows = Db.Query("SELECT Id,Status,CONVERT(NVARCHAR(20),EndAt,120) EndAt FROM Sessions WHERE Id=@p0", id);
-            if (rows.Count == 0) return new OpResult { ok = false, msg = "场次不存在" };
+            if (rows.Count == 0) return new OpResult { ok = false, msg = "考试不存在" };
             var st = Db.Val<string>(rows[0], "Status");
             if (st != "running") return new OpResult { ok = false, msg = "只有进行中的考试可以暂停" };
 
@@ -1444,7 +1452,7 @@ namespace ExamSystem.Server
             }
             using (var c = Db.OpenMain())
                 Db.Exec(c, "UPDATE Sessions SET Status='paused',PausedAt=GETDATE(),PausedRemainingSec=@p0 WHERE Id=@p1", remaining, id);
-            Db.Log("场次 " + id + " 已暂停，剩余 " + (remaining >= 0 ? remaining + " 秒" : "不限时"));
+            Db.Log("考试 " + id + " 已暂停，剩余 " + (remaining >= 0 ? remaining + " 秒" : "不限时"));
             return new OpResult { ok = true };
         }
 
@@ -1460,7 +1468,7 @@ namespace ExamSystem.Server
         internal static OpResult ResumeSession(int id)
         {
             var rows = Db.Query("SELECT Id,Status,COALESCE(PausedRemainingSec,-1) PausedRemainingSec FROM Sessions WHERE Id=@p0", id);
-            if (rows.Count == 0) return new OpResult { ok = false, msg = "场次不存在" };
+            if (rows.Count == 0) return new OpResult { ok = false, msg = "考试不存在" };
             var st = Db.Val<string>(rows[0], "Status");
             if (st != "paused") return new OpResult { ok = false, msg = "当前不是暂停状态" };
 
@@ -1468,7 +1476,7 @@ namespace ExamSystem.Server
             object newEnd = remaining >= 0 ? (object)DateTime.Now.AddSeconds(remaining) : DBNull.Value;
             using (var c = Db.OpenMain())
                 Db.Exec(c, "UPDATE Sessions SET Status='running',EndAt=@p0,PausedAt=NULL,PausedRemainingSec=NULL WHERE Id=@p1", newEnd, id);
-            Db.Log("场次 " + id + " 继续考试，剩余 " + (remaining >= 0 ? remaining + " 秒" : "不限时"));
+            Db.Log("考试 " + id + " 继续考试，剩余 " + (remaining >= 0 ? remaining + " 秒" : "不限时"));
             return new OpResult { ok = true };
         }
 
@@ -1486,14 +1494,14 @@ namespace ExamSystem.Server
         {
             if (minutes < 1 || minutes > 600) return new OpResult { ok = false, msg = "延长分钟应在 1～600 之间" };
             var rows = Db.Query("SELECT Id,Status,CONVERT(NVARCHAR(20),EndAt,120) EndAt,COALESCE(PausedRemainingSec,-1) PausedRemainingSec FROM Sessions WHERE Id=@p0", id);
-            if (rows.Count == 0) return new OpResult { ok = false, msg = "场次不存在" };
+            if (rows.Count == 0) return new OpResult { ok = false, msg = "考试不存在" };
             var st = Db.Val<string>(rows[0], "Status");
             if (st != "running" && st != "paused") return new OpResult { ok = false, msg = "只有进行中或暂停中的考试可以延时" };
 
             var end = ParseTime(Db.Val<string>(rows[0], "EndAt"));
-            if (!end.HasValue) return new OpResult { ok = false, msg = "本场考试未设置结束时间，不能延时" };
+            if (!end.HasValue) return new OpResult { ok = false, msg = "本次考试未设置结束时间，不能延时" };
             int pausedRemaining = Db.Val<int>(rows[0], "PausedRemainingSec");
-            if (st == "paused" && pausedRemaining < 0) return new OpResult { ok = false, msg = "本场为不限时考试，不能延时" };
+            if (st == "paused" && pausedRemaining < 0) return new OpResult { ok = false, msg = "本次考试为不限时考试，不能延时" };
 
             var now = DateTime.Now;
             var baseEnd = end.Value > now ? end.Value : now;
@@ -1502,7 +1510,7 @@ namespace ExamSystem.Server
             using (var c = Db.OpenMain())
                 Db.Exec(c, @"UPDATE Sessions SET EndAt=@p0,PausedRemainingSec=@p1,ExtraMinutes=COALESCE(ExtraMinutes,0)+@p2 WHERE Id=@p3",
                     newEnd, newPaused, minutes, id);
-            Db.Log("场次 " + id + " 延长 " + minutes + " 分钟，新结束时间 " + newEnd.ToString("yyyy-MM-dd HH:mm"));
+            Db.Log("考试 " + id + " 延长 " + minutes + " 分钟，新结束时间 " + newEnd.ToString("yyyy-MM-dd HH:mm"));
             return new OpResult { ok = true };
         }
 
@@ -1511,7 +1519,7 @@ namespace ExamSystem.Server
         internal static OpResult StartSession(int id)
         {
             var rows = Db.Query("SELECT Id,Status,StartAt,EndAt,Mode,DurationMin FROM Sessions WHERE Id=@p0", id);
-            if (rows.Count == 0) return new OpResult { ok = false, msg = "场次不存在" };
+            if (rows.Count == 0) return new OpResult { ok = false, msg = "考试不存在" };
             var st = Db.Val<string>(rows[0], "Status");
             if (st != "prep" && st != "scheduled") return new OpResult { ok = false, msg = "当前状态不允许开始（" + st + "）" };
 
@@ -1542,9 +1550,9 @@ namespace ExamSystem.Server
                     WHERE pi.PaperId=(SELECT PaperId FROM Sessions WHERE Id=@p0)", id);
                 Db.Exec(c, "UPDATE Sessions SET Status='running', StartAt=GETDATE(), EndAt=@p0, PausedAt=NULL, PausedRemainingSec=NULL,ArchiveRun=@p2 WHERE Id=@p1",
                     end.HasValue ? (object)end.Value : DBNull.Value, id, DateTime.Now.ToString("yyyyMMdd_HHmmssfff"));
-                // 开考后再添加的考生也使用本次 StartAt/EndAt，不修改本场考试时间
+                // 开考后再添加的考生也使用本次 StartAt/EndAt，不修改本次考试时间
             }
-            Db.Log("场次 " + id + " 开始，结束时间: " + (end.HasValue ? end.Value.ToString("yyyy-MM-dd HH:mm") : "手动"));
+            Db.Log("考试 " + id + " 开始，结束时间: " + (end.HasValue ? end.Value.ToString("yyyy-MM-dd HH:mm") : "手动"));
             return new OpResult { ok = true };
         }
 
@@ -1560,7 +1568,7 @@ namespace ExamSystem.Server
         internal static OpResult FinishSession(int id)
         {
             var rows = Db.Query("SELECT Id,Status FROM Sessions WHERE Id=@p0", id);
-            if (rows.Count == 0) return new OpResult { ok = false, msg = "场次不存在" };
+            if (rows.Count == 0) return new OpResult { ok = false, msg = "考试不存在" };
             var st = Db.Val<string>(rows[0], "Status");
             if (st != "running" && st != "paused") return new OpResult { ok = false, msg = "当前状态不允许收卷（" + st + "）" };
 
@@ -1581,7 +1589,7 @@ namespace ExamSystem.Server
                 Db.Exec(c, "UPDATE Sessions SET Status='finished', EndAt=GETDATE(), PausedAt=NULL, PausedRemainingSec=NULL WHERE Id=@p0", id);
             CleanupLoginShots(id);
             TryAutoCompleteExam(id);
-            Db.Log("场次 " + id + " 已收卷，强制收卷 " + students.Count + " 人");
+            Db.Log("考试 " + id + " 已收卷，强制收卷 " + students.Count + " 人");
             return new OpResult { ok = true };
         }
 
@@ -1613,7 +1621,7 @@ namespace ExamSystem.Server
                 Db.Exec(c, "UPDATE Sessions SET Status='prep',StartAt=NULL,EndAt=NULL,PausedAt=NULL,PausedRemainingSec=NULL,ExtraMinutes=0,ExamArchiveAt=NULL,ExamArchiveDir=NULL,ReviewArchiveAt=NULL,ReviewArchiveDir=NULL,ArchiveRun=NULL,ClearStatus=NULL WHERE Id=@p0", id);
             }
             ClearAllLoginShots(id);
-            Db.Log("场次 " + id + " 已重新准备（清空作答、评分和快照）");
+            Db.Log("考试 " + id + " 已重新准备（清空作答、评分和快照）");
             Ok(ctx, new Dictionary<string, object> { { "msg", "已重新准备，可以开始考试" } });
         }
 
@@ -1623,7 +1631,7 @@ namespace ExamSystem.Server
             int id = Conv.Get<int>(b, "sessionId", 0);
             var code = Conv.Get<string>(b, "code", "");
             var stu = Db.Query("SELECT St.Id studentId FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId WHERE ss.SessionId=@p0 AND st.Code=@p1", id, code);
-            if (stu.Count == 0) { Fail(ctx, "该考生不在本场"); return; }
+            if (stu.Count == 0) { Fail(ctx, "该考生不在本次考试"); return; }
             int sid = Db.Val<int>(stu[0], "studentId");
             SubmitStudent(id, sid, 0, null, true);
             var archive = ArchiveStudentPhase(id, sid, ArchivePhaseSubmit);
@@ -1674,13 +1682,13 @@ namespace ExamSystem.Server
             int sessionId = Conv.Get<int>(b, "sessionId", 0);
             int studentId = Conv.Get<int>(b, "studentId", 0);
             bool locked = Conv.Get<int>(b, "locked", 1) != 0;
-            if (sessionId <= 0 || studentId <= 0) { Fail(ctx, "缺少考试场次或考生"); return; }
+            if (sessionId <= 0 || studentId <= 0) { Fail(ctx, "缺少考试或考生"); return; }
             var session = Db.Query("SELECT Id,Name,Status FROM Sessions WHERE Id=@p0", sessionId);
             if (session.Count == 0) { Fail(ctx, "考试不存在"); return; }
             var status = Db.Val<string>(session[0], "Status");
             if (status != "running" && status != "paused") { Fail(ctx, "只有进行中或已暂停的考试可以停考/继续"); return; }
             var stu = Db.Query("SELECT st.Code,st.Name FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId WHERE ss.SessionId=@p0 AND ss.StudentId=@p1", sessionId, studentId);
-            if (stu.Count == 0) { Fail(ctx, "该考生不在本场考试名单"); return; }
+            if (stu.Count == 0) { Fail(ctx, "该考生不在本次考试名单"); return; }
             var code = Db.Val<string>(stu[0], "Code");
             var name = Db.Val<string>(stu[0], "Name");
             if (locked)
@@ -1692,7 +1700,7 @@ namespace ExamSystem.Server
             {
                 Db.ExecBoth("UPDATE StudentLocks SET Locked=0,UnlockedAt=datetime('now','localtime') WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
             }
-            Db.Log("监考教师" + (locked ? "停考" : "继续") + "：" + code + " " + name + "（场次" + sessionId + "）");
+            Db.Log("监考教师" + (locked ? "停考" : "继续") + "：" + code + " " + name + "（考试" + sessionId + "）");
             Ok(ctx, new Dictionary<string, object>
             {
                 { "ok", true },
@@ -1702,26 +1710,26 @@ namespace ExamSystem.Server
             });
         }
 
-        /// <summary>监考页作弊监控总开关：按场次保存，客户端下次状态轮询即生效。</summary>
+        /// <summary>监考页作弊监控总开关：按考试保存，客户端下次状态轮询即生效。</summary>
         private static void SessionCheatMonitor(HttpListenerContext ctx)
         {
             var b = Body(ctx);
             int id = Conv.Get<int>(b, "sessionId", 0);
             bool enabled = Conv.Get<bool>(b, "enabled", true);
-            if (id <= 0) { Fail(ctx, "缺少考试场次"); return; }
+            if (id <= 0) { Fail(ctx, "缺少考试"); return; }
             var rows = Db.Query("SELECT Id,Name,Status FROM Sessions WHERE Id=@p0", id);
             if (rows.Count == 0) { Fail(ctx, "考试不存在"); return; }
             Db.ExecBoth("UPDATE Sessions SET CheatMonitorEnabled=@p0 WHERE Id=@p1", enabled ? 1 : 0, id);
-            Db.Log("监考作弊监控 " + (enabled ? "开启" : "关闭") + " 场次" + id);
+            Db.Log("监考作弊监控 " + (enabled ? "开启" : "关闭") + " 考试" + id);
             Ok(ctx, new Dictionary<string, object>
             {
                 { "ok", true },
                 { "cheatMonitor", enabled },
-                { "msg", enabled ? "本场作弊监控已开启" : "本场作弊监控已关闭" }
+                { "msg", enabled ? "本次考试作弊监控已开启" : "本次考试作弊监控已关闭" }
             });
         }
 
-        /// <summary>异常/作弊选项列表：按场次保存，监考老师可多选；客户端按选项启停对应监控。</summary>
+        /// <summary>异常/作弊选项列表：按考试保存，监考老师可多选；客户端按选项启停对应监控。</summary>
         private static void SessionCheatOptionsApi(HttpListenerContext ctx)
         {
             int id = Qi(ctx, "sessionId", 0);
@@ -1732,7 +1740,7 @@ namespace ExamSystem.Server
                 b = Body(ctx);
                 if (id <= 0) id = Conv.Get<int>(b, "sessionId", 0);
             }
-            if (id <= 0) { Fail(ctx, "缺少考试场次"); return; }
+            if (id <= 0) { Fail(ctx, "缺少考试"); return; }
 
             var rows = Db.Query("SELECT Id,Name,Status,CheatMonitorOptions FROM Sessions WHERE Id=@p0", id);
             if (rows.Count == 0) { Fail(ctx, "考试不存在"); return; }
@@ -1755,13 +1763,13 @@ namespace ExamSystem.Server
                 }
                 var csv = CheatCatalog.CsvFromKeys(selected);
                 Db.ExecBoth("UPDATE Sessions SET CheatMonitorOptions=@p0 WHERE Id=@p1", csv, id);
-                Db.Log("异常作弊选项 场次" + id + " 已选 " + selected.Count + " 项");
+                Db.Log("异常作弊选项 考试" + id + " 已选 " + selected.Count + " 项");
                 Ok(ctx, new Dictionary<string, object>
                 {
                     { "ok", true },
                     { "sessionId", id },
                     { "selected", selected.ToArray() },
-                    { "msg", selected.Count == 0 ? "已保存：本场不监控任何异常/作弊项" : "已保存，共 " + selected.Count + " 项" }
+                    { "msg", selected.Count == 0 ? "已保存：本次考试不监控任何异常/作弊项" : "已保存，共 " + selected.Count + " 项" }
                 });
                 return;
             }
@@ -1802,7 +1810,7 @@ namespace ExamSystem.Server
         {
             var b = Body(ctx);
             int sessionId = Conv.Get<int>(b, "sessionId", 0);
-            if (sessionId <= 0) { Fail(ctx, "缺少考试场次"); return; }
+            if (sessionId <= 0) { Fail(ctx, "缺少考试"); return; }
             int cleared = Db.ExecBoth(@"UPDATE BehaviorAlerts SET Notified=1
                 WHERE SessionId=@p0 AND COALESCE(Notified,0)=0", sessionId);
             Ok(ctx, new Dictionary<string, object> { { "ok", true }, { "cleared", cleared } });
@@ -1837,7 +1845,7 @@ namespace ExamSystem.Server
             multiPartial = Db.Val<int>(rows[0], "MultiPartialScore") != 0;
         }
 
-        /// <summary>按本场设置判分；人工改判过的题目保持原分</summary>
+        /// <summary>按本次考试设置判分；人工改判过的题目保持原分</summary>
         private static void GradeStudent(SQLiteConnection c, int sessionId, int studentId, bool autoGrade, bool multiPartial)
         {
             var snaps = Db.Query(c, "SELECT QuestionId,QType,AnswerJson,Score FROM Snapshots WHERE SessionId=@p0", sessionId);
@@ -1932,19 +1940,19 @@ namespace ExamSystem.Server
         {
             var b = Body(ctx);
             int sessionId = Conv.Get<int>(b, "sessionId", 0);
-            if (sessionId <= 0) { Fail(ctx, "考试场次不正确"); return; }
+            if (sessionId <= 0) { Fail(ctx, "考试不正确"); return; }
             bool autoGrade = Conv.Get<bool>(b, "autoGradeObjective", true);
             bool multiPartial = Conv.Get<bool>(b, "multiPartialScore", false);
 
             using (var c = Db.OpenMain())
             {
                 var sess = Db.Query(c, "SELECT COUNT(1) n FROM Sessions WHERE Id=@p0", sessionId);
-                if (Convert.ToInt32(sess[0]["n"]) == 0) { Fail(ctx, "考试场次不存在"); return; }
+                if (Convert.ToInt32(sess[0]["n"]) == 0) { Fail(ctx, "考试不存在"); return; }
                 if (ReviewArchiveCompleted(sessionId)) { Fail(ctx, "评阅数据已保存，评卷设置不能再修改"); return; }
                 Db.Exec(c, "UPDATE Sessions SET AutoGradeObjective=@p0,MultiPartialScore=@p1 WHERE Id=@p2",
                     autoGrade ? 1 : 0, multiPartial ? 1 : 0, sessionId);
                 int rescored = RegradeSubmitted(c, sessionId, autoGrade, multiPartial);
-                Db.Log("场次 " + sessionId + " 评卷设置：自动评卷=" + (autoGrade ? "开" : "关") + "，多选部分得分=" + (multiPartial ? "开" : "关") + "，重算 " + rescored + " 人");
+                Db.Log("考试 " + sessionId + " 评卷设置：自动评卷=" + (autoGrade ? "开" : "关") + "，多选部分得分=" + (multiPartial ? "开" : "关") + "，重算 " + rescored + " 人");
                 Ok(ctx, new Dictionary<string, object>
                 {
                     { "autoGradeObjective", autoGrade },
@@ -1954,7 +1962,7 @@ namespace ExamSystem.Server
             }
         }
 
-        /// <summary>收卷并判分：客观题按本场自动评卷设置，主观题待人工</summary>
+        /// <summary>收卷并判分：客观题按本次考试自动评卷设置，主观题待人工</summary>
         internal static void SubmitStudent(int sessionId, int studentId, int answeredCount, string digest, bool forced)
         {
             using (var c = Db.OpenMain())
@@ -1966,7 +1974,7 @@ namespace ExamSystem.Server
                 Db.Exec(c, "UPDATE SessionStudents SET Submitted=1, SubmitAt=ISNULL(SubmitAt,GETDATE()), SnapAnswered=@p0, SnapHash=@p1, Status='submitted',Reviewed=0,ReviewAt=NULL WHERE SessionId=@p2 AND StudentId=@p3",
                     answeredCount, digest, sessionId, studentId);
             }
-            Db.Log("判分完成 场次" + sessionId + " 考生" + studentId + (forced ? "（强制收卷）" : ""));
+            Db.Log("判分完成 考试" + sessionId + " 考生" + studentId + (forced ? "（强制收卷）" : ""));
         }
 
         // ==================== 阅卷 ====================
@@ -2028,25 +2036,25 @@ namespace ExamSystem.Server
         {
             int submitted, reviewed;
             if (ReviewExportReady(sessionId, out submitted, out reviewed)) return null;
-            if (submitted == 0) return "本场考试暂无已交卷答卷，暂不能导出";
+            if (submitted == 0) return "本次考试暂无已交卷答卷，暂不能导出";
             return "还有 " + (submitted - reviewed) + " 份已交卷答卷未评阅完成，暂不能导出";
         }
 
-        /// <summary>设置本场评卷人：文字或透明图片，一场内所有答卷导出统一使用</summary>
+        /// <summary>设置本次考试评卷人：文字或透明图片，本次考试内所有答卷导出统一使用</summary>
         private static void SessionReviewer(HttpListenerContext ctx)
         {
             var b = Body(ctx);
             int sessionId = Conv.Get<int>(b, "sessionId", 0);
             var text = Conv.Get<string>(b, "text", "").Trim();
             int mediaId = Conv.Get<int>(b, "mediaId", 0);
-            if (sessionId <= 0) { Fail(ctx, "考试场次不正确"); return; }
+            if (sessionId <= 0) { Fail(ctx, "考试不正确"); return; }
             if (text.Length > 100) { Fail(ctx, "评卷人文字不能超过 100 个字符"); return; }
             if (text.Length == 0 && mediaId <= 0) text = "xxx";
 
             using (var c = Db.OpenMain())
             {
                 var sess = Db.Query(c, "SELECT COUNT(1) n FROM Sessions WHERE Id=@p0", sessionId);
-                if (Convert.ToInt32(sess[0]["n"]) == 0) { Fail(ctx, "考试场次不存在"); return; }
+                if (Convert.ToInt32(sess[0]["n"]) == 0) { Fail(ctx, "考试不存在"); return; }
                 if (mediaId > 0)
                 {
                     var media = Db.Query(c, "SELECT COUNT(1) n FROM Media WHERE Id=@p0", mediaId);
@@ -2054,7 +2062,7 @@ namespace ExamSystem.Server
                 }
                 Db.Exec(c, "UPDATE Sessions SET ReviewerText=@p0,ReviewerMediaId=@p1 WHERE Id=@p2",
                     text, mediaId > 0 ? (object)mediaId : null, sessionId);
-                Db.Log("场次 " + sessionId + " 评卷人更新：" + (mediaId > 0 ? "图片#" + mediaId : text));
+                Db.Log("考试 " + sessionId + " 评卷人更新：" + (mediaId > 0 ? "图片#" + mediaId : text));
             }
             Ok(ctx, new Dictionary<string, object> { { "text", text }, { "mediaId", mediaId } });
         }
@@ -2155,7 +2163,7 @@ namespace ExamSystem.Server
             bool answered = ansRows.Count > 0 && AnswerHasContent(Conv.Obj(Db.Val<string>(ansRows[0], "AnswerJson")));
             if (!answered) score = 0m;
             var full = Db.Query("SELECT Score FROM Snapshots WHERE SessionId=@p0 AND QuestionId=@p1", sessionId, qid);
-            if (full.Count == 0) { Fail(ctx, "题目不在本场"); return; }
+            if (full.Count == 0) { Fail(ctx, "题目不在本次考试"); return; }
             decimal maxScore = Scorer.Round1(Db.Val<decimal>(full[0], "Score"));
             if (score < 0 || score > maxScore) { Fail(ctx, "分值超出范围"); return; }
 
@@ -2174,7 +2182,7 @@ namespace ExamSystem.Server
                 Db.Exec(c, "INSERT INTO OpLogs(Operator,Action,Detail) VALUES(@p0,@p1,@p2)",
                     token == null ? "teacher" : token.Name,
                     "改判",
-                    "场次" + sessionId + " 考生" + code + " 题目" + qid + " 新分" + score);
+                    "考试" + sessionId + " 考生" + code + " 题目" + qid + " 新分" + score);
             }
             Ok(ctx, null);
         }
@@ -2193,7 +2201,7 @@ namespace ExamSystem.Server
             var b = Body(ctx);
             int sessionId = Conv.Get<int>(b, "sessionId", 0);
             string code = Conv.Get<string>(b, "code", "").Trim();
-            if (sessionId <= 0) { Fail(ctx, "考试场次不正确"); return; }
+            if (sessionId <= 0) { Fail(ctx, "考试不正确"); return; }
             if (code.Length == 0) { Fail(ctx, "考生不正确"); return; }
 
             if (ReviewArchiveCompleted(sessionId)) { Fail(ctx, "评阅数据已保存，不能再提交评阅"); return; }
@@ -2244,7 +2252,7 @@ namespace ExamSystem.Server
                 total = Scorer.Round1(Db.Val<decimal>(totalRow[0], "s"));
                 Db.Exec(c, "UPDATE SessionStudents SET Reviewed=1,ReviewAt=GETDATE(),TotalScore=@p0 WHERE SessionId=@p1 AND StudentId=@p2",
                     total, sessionId, studentId);
-                Db.Log("评阅提交 场次" + sessionId + " 考生" + code + " 总分" + total);
+                Db.Log("评阅提交 考试" + sessionId + " 考生" + code + " 总分" + total);
             }
 
             Dictionary<string, object> reviewArchive = null;
@@ -2265,7 +2273,7 @@ namespace ExamSystem.Server
         {
             int id = Qi(ctx, "sessionId");
             var session = Db.Query("SELECT Name,PaperId FROM Sessions WHERE Id=@p0", id);
-            if (session.Count == 0) { Fail(ctx, "考试场次不存在"); return; }
+            if (session.Count == 0) { Fail(ctx, "考试不存在"); return; }
             string sessionName = Db.Val<string>(session[0], "Name");
             int paperId = Db.Val<int>(session[0], "PaperId");
 

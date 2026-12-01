@@ -12,7 +12,7 @@ namespace ExamSystem.Server
     {
         // ==================== 考生答卷打印 / 导出 ====================
         // 固定读取开考快照中的题干、选项和标准答案，再叠加该考生的作答与评分，
-        // 因而同一场次导出的版式、题序、选项顺序完全固定；不输出注意事项和解析。
+        // 因而同一考试导出的版式、题序、选项顺序完全固定；不输出注意事项和解析。
 
         private static readonly Regex ExportImageTag = new Regex(@"\[\[img:(\d+)\]\]", RegexOptions.IgnoreCase);
         private static readonly string[] CnSectionNumbers = { "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二", "十三", "十四", "十五" };
@@ -33,14 +33,14 @@ namespace ExamSystem.Server
             string code = Qs(ctx, "code").Trim();
             if (paperId <= 0 || sessionId <= 0 || code.Length == 0)
             {
-                ExportError(ctx, "请先选择考试场次和考生，再导出答卷");
+                ExportError(ctx, "请先选择考试和考生，再导出答卷");
                 return;
             }
 
             var papers = Db.Query("SELECT Id,Name,TotalScore,Status,Reviewer FROM Papers WHERE Id=@p0", paperId);
             if (papers.Count == 0) { ExportError(ctx, "试卷不存在"); return; }
             var sessions = Db.Query("SELECT Id,PaperId,Name,Status,ReviewerText,ReviewerMediaId,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt FROM Sessions WHERE Id=@p0 AND PaperId=@p1", sessionId, paperId);
-            if (sessions.Count == 0) { ExportError(ctx, "该场次不属于这份试卷"); return; }
+            if (sessions.Count == 0) { ExportError(ctx, "该考试不属于这份试卷"); return; }
 
             string exportBlock = ReviewExportBlockMessage(sessionId);
             if (exportBlock != null) { ExportError(ctx, exportBlock); return; }
@@ -52,13 +52,13 @@ namespace ExamSystem.Server
 
             var members = Db.Query(@"SELECT ss.Submitted,ss.TotalScore,COALESCE(ss.Reviewed,0) Reviewed,CONVERT(NVARCHAR(20),ss.SubmitAt,120) SubmitAt
                 FROM SessionStudents ss WHERE ss.SessionId=@p0 AND ss.StudentId=@p1", sessionId, studentId);
-            if (members.Count == 0) { ExportError(ctx, "该考生不在本场考试名单内"); return; }
+            if (members.Count == 0) { ExportError(ctx, "该考生不在本次考试名单内"); return; }
             if (Db.Val<int>(members[0], "Submitted") == 0) { ExportError(ctx, "该考生尚未交卷，暂不能导出答卷"); return; }
             if (Db.Val<int>(members[0], "Reviewed") == 0) { ExportError(ctx, "该考生答卷尚未评阅完成，暂不能导出"); return; }
 
             var snaps = Db.Query(@"SELECT QuestionId,Seq,QType,DisplayName,SectionName,Stem,OptionsJson,AnswerJson,Score
                 FROM Snapshots WHERE SessionId=@p0 ORDER BY Seq", sessionId);
-            if (snaps.Count == 0) { ExportError(ctx, "本场考试还没有试卷快照，暂时无法导出答卷"); return; }
+            if (snaps.Count == 0) { ExportError(ctx, "本次考试还没有试卷快照，暂时无法导出答卷"); return; }
 
             var answers = Db.Query("SELECT QuestionId,AnswerJson FROM Answers WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
             var ansMap = new Dictionary<int, Dictionary<string, object>>();
@@ -251,7 +251,7 @@ namespace ExamSystem.Server
         {
             var html = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>导出失败</title></head>" +
                 "<body style=\"font-family:Microsoft YaHei,sans-serif;padding:40px;color:#333\"><h2>导出失败</h2><p>" +
-                He(message) + "</p><p style=\"color:#888\">请返回教师端重新选择场次和考生。</p></body></html>";
+                He(message) + "</p><p style=\"color:#888\">请返回教师端重新选择考试和考生。</p></body></html>";
             var bytes = Encoding.UTF8.GetBytes(html);
             ctx.Response.StatusCode = 400;
             ctx.Response.ContentType = "text/html; charset=utf-8";

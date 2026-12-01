@@ -91,14 +91,14 @@ namespace ExamSystem.Server
         {
             if (!RequireArchiveAccess(ctx)) return;
             int sessionId = Qi(ctx, "sessionId");
-            if (sessionId <= 0) { Fail(ctx, "场次不正确"); return; }
+            if (sessionId <= 0) { Fail(ctx, "考试不正确"); return; }
 
             var sessions = Db.Query(@"SELECT s.Id,s.Name,p.Name PaperName,s.Status,
                 COALESCE(s.ExamArchiveAt,'') ExamArchiveAt,
                 COALESCE(s.ReviewArchiveAt,'') ReviewArchiveAt,
                 s.ExamArchiveDir,s.ReviewArchiveDir
                 FROM Sessions s LEFT JOIN Papers p ON p.Id=s.PaperId WHERE s.Id=@p0", sessionId);
-            if (sessions.Count == 0) { Fail(ctx, "考试场次不存在"); return; }
+            if (sessions.Count == 0) { Fail(ctx, "考试不存在"); return; }
 
             var records = Db.Query(@"SELECT sa.Id,sa.Phase,sa.Path,sa.Sha256,sa.AnsweredCount,
                 COALESCE(sa.CreatedAt,'') CreatedAt,st.Code,st.Name

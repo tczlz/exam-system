@@ -52,14 +52,14 @@ namespace ExamSystem.Server
             if (info == null) { Fail(ctx, "考试码无效，请检查输入（每位字符都要正确）"); return; }
 
             var sess = Db.Query("SELECT Id,Name,Status,Code FROM Sessions WHERE Id=@p0", info.Session);
-            if (sess.Count == 0) { Fail(ctx, "该考试码不属于任何场次"); return; }
+            if (sess.Count == 0) { Fail(ctx, "该考试码不属于任何考试"); return; }
             var st = Db.Val<string>(sess[0], "Status");
-            if (st == "finished" || st == "archived" || st == "cleared") { Fail(ctx, "本场考试已结束"); return; }
+            if (st == "finished" || st == "archived" || st == "cleared") { Fail(ctx, "本次考试已结束"); return; }
 
             var storedCode = Db.Val<string>(sess[0], "Code");
             if (!string.IsNullOrEmpty(storedCode) && !SameCode(storedCode, code))
             {
-                Fail(ctx, "该考试码已失效，请向监考教师索取本场最新考试码");
+                Fail(ctx, "该考试码已失效，请向监考教师索取本次考试最新考试码");
                 return;
             }
 
@@ -71,8 +71,8 @@ namespace ExamSystem.Server
             int loginBehaviorId = 0;
 
             var joined = Db.Query("SELECT COALESCE(Absent,0) Absent,COALESCE(Submitted,0) Submitted FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", info.Session, studentId);
-            if (joined.Count == 0) { Fail(ctx, "你不在本场考试的名单内，无法进入"); return; }
-            if (Db.Val<int>(joined[0], "Absent") != 0) { Fail(ctx, "你已缺考，本场考试不能再登录"); return; }
+            if (joined.Count == 0) { Fail(ctx, "你不在本次考试的名单内，无法进入"); return; }
+            if (Db.Val<int>(joined[0], "Absent") != 0) { Fail(ctx, "你已缺考，本次考试不能再登录"); return; }
 
             if (st == "running" && !string.IsNullOrWhiteSpace(machine))
             {
@@ -102,7 +102,7 @@ namespace ExamSystem.Server
                 Db.Exec(c, "UPDATE SessionStudents SET LastSeen=GETDATE(), MachineName=@p0, Status=CASE WHEN Status='joined' THEN 'online' ELSE Status END WHERE SessionId=@p1 AND StudentId=@p2",
                     machine, info.Session, studentId);
 
-            Db.Log("考生接入 场次" + info.Session + " " + studentCode + " 机器" + machine);
+            Db.Log("考生接入 考试" + info.Session + " " + studentCode + " 机器" + machine);
             Ok(ctx, new Dictionary<string, object>
             {
                 { "token", token },
@@ -152,7 +152,7 @@ namespace ExamSystem.Server
             if (t == null) return;
 
             var sess = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,COALESCE(PausedRemainingSec,-1) PausedRemainingSec,COALESCE(CheatMonitorEnabled,1) CheatMonitorEnabled,CheatMonitorOptions FROM Sessions WHERE Id=@p0", t.SessionId);
-            if (sess.Count == 0) { Fail(ctx, "场次已不存在"); return; }
+            if (sess.Count == 0) { Fail(ctx, "考试已不存在"); return; }
             var st = Db.Val<string>(sess[0], "Status");
             int remaining = -1;
             var endAtS = Db.Val<string>(sess[0], "EndAt");
@@ -200,15 +200,15 @@ namespace ExamSystem.Server
             if (t == null) return;
 
             var sess = Db.Query("SELECT Status,EndAt,Name,ShuffleSmall,ShuffleOptions FROM Sessions WHERE Id=@p0", t.SessionId);
-            if (sess.Count == 0) { Fail(ctx, "场次已不存在"); return; }
-            if (Db.Val<string>(sess[0], "Status") != "running") { Fail(ctx, "本场考试尚未开始或已结束"); return; }
+            if (sess.Count == 0) { Fail(ctx, "考试已不存在"); return; }
+            if (Db.Val<string>(sess[0], "Status") != "running") { Fail(ctx, "本次考试尚未开始或已结束"); return; }
 
             int seed = 0;
             var ss = Db.Query("SELECT Seed FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", t.SessionId, t.StudentId);
             if (ss.Count > 0) seed = Db.Val<int>(ss[0], "Seed");
 
             var snaps = Db.Query("SELECT QuestionId,Seq,QType,DisplayName,SectionName,Stem,OptionsJson,Score FROM Snapshots WHERE SessionId=@p0 ORDER BY Seq", t.SessionId);
-            // 大题顺序永远按试卷结构一致；小题可按场次设置在大题内随机，跨大题绝不重排
+            // 大题顺序永远按试卷结构一致；小题可按考试设置在大题内随机，跨大题绝不重排
             bool shuffleSmall = Db.Val<bool>(sess[0], "ShuffleSmall");
             bool shuffleOptions = Db.Val<bool>(sess[0], "ShuffleOptions");
             var ordered = OrderSnapshots(snaps, shuffleSmall, seed);
@@ -227,7 +227,7 @@ namespace ExamSystem.Server
                 foreach (var o in Conv.Items(Conv.Obj(Db.Val<string>(sn, "OptionsJson"))["list"]))
                     if (o is Dictionary<string, object>) opts.Add((Dictionary<string, object>)o);
 
-                // 选项先按 A、B、C… 还原成统一顺序；场次允许随机时，再按考生独立打乱
+                // 选项先按 A、B、C… 还原成统一顺序；考试允许随机时，再按考生独立打乱
                 opts.Sort((a, b) => string.CompareOrdinal(Convert.ToString(a["key"]), Convert.ToString(b["key"])));
                 if (shuffleOptions && opts.Count > 1)
                     opts = Shuffle.Order(opts, seed + qid * 31);
@@ -299,7 +299,7 @@ namespace ExamSystem.Server
             int qid = Conv.Get<int>(b, "questionId", 0);
             if (qid <= 0) { Fail(ctx, "题目编号不正确"); return; }
             var exists = Db.Query("SELECT COUNT(1) n FROM Snapshots WHERE SessionId=@p0 AND QuestionId=@p1", t.SessionId, qid);
-            if (Convert.ToInt32(exists[0]["n"]) == 0) { Fail(ctx, "该题不在本场试卷内"); return; }
+            if (Convert.ToInt32(exists[0]["n"]) == 0) { Fail(ctx, "该题不在本次考试试卷内"); return; }
 
             var answerJson = Conv.ToJson(b.ContainsKey("answer") ? b["answer"] : new Dictionary<string, object>());
             long clientTs = Conv.Get<long>(b, "clientTs", DateTime.Now.Ticks);
@@ -309,7 +309,7 @@ namespace ExamSystem.Server
             var old = Db.Query("SELECT ClientTs,AnswerText FROM Answers WHERE SessionId=@p0 AND StudentId=@p1 AND QuestionId=@p2", t.SessionId, t.StudentId, qid);
             if (old.Count > 0 && Db.Val<long>(old[0], "ClientTs") > clientTs)
             {
-                Db.Log("作答冲突：已有更晚记录 场次" + t.SessionId + " 考生" + t.StudentCode + " 题" + qid);
+                Db.Log("作答冲突：已有更晚记录 考试" + t.SessionId + " 考生" + t.StudentCode + " 题" + qid);
                 Ok(ctx, new Dictionary<string, object> { { "saved", false }, { "msg", "服务端已有更新的记录，以服务端为准" } });
                 return;
             }
@@ -383,7 +383,7 @@ namespace ExamSystem.Server
                     { "saved", false },
                     { "ignored", true },
                     { "locked", false },
-                    { "msg", "该情况未列入本场异常作弊选项" }
+                    { "msg", "该情况未列入本次考试异常作弊选项" }
                 });
                 return;
             }
@@ -394,7 +394,7 @@ namespace ExamSystem.Server
                     { "saved", false },
                     { "ignored", true },
                     { "locked", false },
-                    { "msg", "本场已关闭作弊监控" }
+                    { "msg", "本次考试已关闭作弊监控" }
                 });
                 return;
             }
@@ -515,7 +515,7 @@ namespace ExamSystem.Server
             return rows.Count > 0 ? Db.Val<string>(rows[0], "MachineName") : "";
         }
 
-        /// <summary>第一次成功登录：保存登录界面（含服务器 IP）。同一场次同一台机器只留第一张。</summary>
+        /// <summary>第一次成功登录：保存登录界面（含服务器 IP）。同一考试同一台机器只留第一张。</summary>
         private static void ClientLoginShot(HttpListenerContext ctx)
         {
             var t = StudentToken(ctx);
@@ -625,7 +625,7 @@ namespace ExamSystem.Server
             DeleteLoginShotRows(sessionId, "initial", 0);
         }
 
-        /// <summary>重新准备场次时清空本场全部登录截图。</summary>
+        /// <summary>重新准备考试时清空本次考试全部登录截图。</summary>
         private static void ClearAllLoginShots(int sessionId)
         {
             DeleteLoginShotRows(sessionId, null, null);
@@ -684,7 +684,7 @@ namespace ExamSystem.Server
         {
             if (!CheatCatalog.IsEnabled(SessionCheatOptions(sessionId), type))
             {
-                Db.Log("服务端异常已按选项忽略 " + type + " 场次" + sessionId + " 考生" + studentId);
+                Db.Log("服务端异常已按选项忽略 " + type + " 考试" + sessionId + " 考生" + studentId);
                 return 0;
             }
             Db.ExecBoth("INSERT INTO Behaviors(SessionId,StudentId,BType,Detail) VALUES(@p0,@p1,@p2,@p3)",
@@ -695,7 +695,7 @@ namespace ExamSystem.Server
                 sessionId, studentId, behaviorId, type, detail);
             Db.ExecBoth("INSERT OR REPLACE INTO StudentLocks(SessionId,StudentId,Locked,Reason,BehaviorId,LockedAt,UnlockedAt) VALUES(@p0,@p1,1,@p2,@p3,datetime('now','localtime'),NULL)",
                 sessionId, studentId, type + "：" + detail, behaviorId);
-            Db.Log("服务端异常 " + type + " 场次" + sessionId + " 考生" + studentId);
+            Db.Log("服务端异常 " + type + " 考试" + sessionId + " 考生" + studentId);
             return behaviorId;
         }
 
@@ -734,7 +734,7 @@ namespace ExamSystem.Server
             var digest = Conv.Get<string>(b, "digest", "");
 
             var sess = Db.Query("SELECT Status FROM Sessions WHERE Id=@p0", t.SessionId);
-            if (sess.Count == 0) { Fail(ctx, "场次已不存在"); return; }
+            if (sess.Count == 0) { Fail(ctx, "考试已不存在"); return; }
             var st = Db.Val<string>(sess[0], "Status");
             if (st != "running") { Fail(ctx, "考试已结束，无需再次交卷"); return; }
 
@@ -750,7 +750,7 @@ namespace ExamSystem.Server
             }
             else
             {
-                Db.Log("考生交卷后归档失败 场次" + t.SessionId + " 考生" + t.StudentId + "：" + (archive == null ? "无返回" : Convert.ToString(archive["msg"])));
+                Db.Log("考生交卷后归档失败 考试" + t.SessionId + " 考生" + t.StudentId + "：" + (archive == null ? "无返回" : Convert.ToString(archive["msg"])));
             }
 
             TryAutoCompleteExam(t.SessionId);
