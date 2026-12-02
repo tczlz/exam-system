@@ -309,7 +309,7 @@ namespace ExamSystem.Server
                         Db.Exec(c, tx, @"UPDATE SessionStudents SET Submitted=0,SubmitAt=NULL,TotalScore=NULL,
                             Reviewed=0,ReviewAt=NULL,SnapAnswered=0,SnapHash=NULL,LastSeen=NULL,MachineName=NULL,Status='joined',
                             Absent=0,AbsentAt=NULL,ArchiveAt=NULL,ArchivePhase=NULL");
-                        Db.Exec(c, tx, @"UPDATE Sessions SET Status='prep',StartAt=NULL,EndAt=NULL,Code=NULL,ClearStatus=NULL,PausedAt=NULL,PausedRemainingSec=NULL,ExtraMinutes=0,
+                        Db.Exec(c, tx, @"UPDATE Sessions SET Status='prep',StartAt=NULL,EndAt=NULL,Code=NULL,CodeGen=0,CodeSalt=0,ClearStatus=NULL,PausedAt=NULL,PausedRemainingSec=NULL,ExtraMinutes=0,
                             ExamArchiveAt=NULL,ExamArchiveDir=NULL,ReviewArchiveAt=NULL,ReviewArchiveDir=NULL,ArchiveRun=NULL");
                     }
                     else
@@ -1373,11 +1373,67 @@ namespace ExamSystem.Server
             var rows = Db.Query("SELECT Id,Status FROM Sessions WHERE Id=@p0", id);
             if (rows.Count == 0) { Fail(ctx, "考试不存在"); return; }
             if (id > 255) { Fail(ctx, "考试编号超过考试码 8 位的容量（255）"); return; }
-            var ip = string.IsNullOrEmpty(Cfg.ServerIp) ? ExamCode.GetLocalIp() : Cfg.ServerIp;
-            var code = ExamCode.Encode(ExamCode.CurrentVersion, id, ip, Cfg.Port);
-            using (var c = Db.OpenMain()) Db.Exec(c, "UPDATE Sessions SET Code=@p0 WHERE Id=@p1", code, id);
+            var ip = ExamCodeServerIp();
+            var code = RefreshSessionCode(id, false);
             Db.Log("生成考试码 考试" + id + " -> " + code);
-            Ok(ctx, new Dictionary<string, object> { { "code", code }, { "ip", ip }, { "port", Cfg.Port }, { "sessionId", id } });
+            Ok(ctx, new Dictionary<string, object> { { "code", code }, { "ip", ip }, { "port", Cfg.Port }, { "sessionId", id }, { "version", ExamCode.CurrentVersion } });
+        }
+
+        private static string ExamCodeServerIp()
+        {
+            return string.IsNullOrEmpty(Cfg.ServerIp) ? ExamCode.GetLocalIp() : Cfg.ServerIp;
+        }
+
+        private static int RandomCodeSalt()
+        {
+            var bytes = new byte[4];
+            using (var rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(bytes);
+            int salt = (int)(BitConverter.ToUInt32(bytes, 0) & (uint)ExamCode.SaltMax);
+            return salt == 0 ? 1 : salt;   // 0 表示旧库未生成过盐，新盐从 1 开始
+        }
+
+        /// <summary>读取当前考试码盐；旧版 12 位码没有盐时重新生成。重置考试会强制换盐。</summary>
+        private static int CurrentCodeSalt(int id, string oldCode)
+        {
+            var rows = Db.Query("SELECT CodeSalt FROM Sessions WHERE Id=@p0", id);
+            int salt = rows.Count == 0 ? 0 : Db.Val<int>(rows[0], "CodeSalt");
+            if (salt > 0 && salt <= ExamCode.SaltMax) return salt;
+            var info = ExamCode.Decode(oldCode);
+            if (info != null && info.Version == ExamCode.CurrentVersion && info.Salt > 0) return info.Salt;
+            return RandomCodeSalt();
+        }
+
+        /// <summary>生成/刷新当前考试码。rotateSalt=false 用于网络地址变化时沿用同一批次盐。</summary>
+        private static string RefreshSessionCode(int id, bool rotateSalt)
+        {
+            var rows = Db.Query("SELECT Code,CodeSalt FROM Sessions WHERE Id=@p0", id);
+            if (rows.Count == 0) throw new InvalidOperationException("考试不存在");
+            string oldCode = Db.Val<string>(rows[0], "Code");
+            int salt = rotateSalt ? RandomCodeSalt() : CurrentCodeSalt(id, oldCode);
+            string code;
+            int attempts = 0;
+            do
+            {
+                code = ExamCode.EncodeV2(id, ExamCodeServerIp(), Cfg.Port, salt);
+                if (!rotateSalt || !string.Equals(code, oldCode, StringComparison.OrdinalIgnoreCase)) break;
+                salt = RandomCodeSalt();
+            } while (++attempts < 64);
+            using (var c = Db.OpenMain())
+                Db.Exec(c, "UPDATE Sessions SET Code=@p0, CodeSalt=@p1 WHERE Id=@p2", code, salt, id);
+            return code;
+        }
+
+        /// <summary>重置考试时生成新批次码，保证与旧码不同。</summary>
+        private static string NewResetSessionCode(int id, string oldCode, out int salt)
+        {
+            string code;
+            int attempts = 0;
+            do
+            {
+                salt = RandomCodeSalt();
+                code = ExamCode.EncodeV2(id, ExamCodeServerIp(), Cfg.Port, salt);
+            } while (string.Equals(code, oldCode, StringComparison.OrdinalIgnoreCase) && ++attempts < 64);
+            return code;
         }
 
         private static void SessionStart(HttpListenerContext ctx)
@@ -1602,6 +1658,11 @@ namespace ExamSystem.Server
             if (rows.Count == 0) { Fail(ctx, "考试不存在"); return; }
             var st = Db.Val<string>(rows[0], "Status");
             if (st == "running") { Fail(ctx, "考试正在进行，请先结束并收卷"); return; }
+            var before = Db.Query("SELECT Code,COALESCE(CodeGen,0) CodeGen FROM Sessions WHERE Id=@p0", id);
+            string oldCode = before.Count == 0 ? "" : Db.Val<string>(before[0], "Code");
+            int codeGen = before.Count == 0 ? 0 : Db.Val<int>(before[0], "CodeGen") + 1;
+            int codeSalt;
+            string newCode = NewResetSessionCode(id, oldCode, out codeSalt);
 
             using (var c = Db.OpenMain())
             {
@@ -1618,11 +1679,14 @@ namespace ExamSystem.Server
                 Db.Exec(c, "DELETE FROM SessionArchives WHERE SessionId=@p0", id);
                 Db.Exec(c, "DELETE FROM SessionNotices WHERE SessionId=@p0", id);
                 Db.Exec(c, @"UPDATE SessionStudents SET Submitted=0,SubmitAt=NULL,TotalScore=NULL,Reviewed=0,ReviewAt=NULL,SnapAnswered=0,SnapHash=NULL,LastSeen=NULL,MachineName=NULL,Status='joined',Absent=0,AbsentAt=NULL,ArchiveAt=NULL,ArchivePhase=NULL WHERE SessionId=@p0", id);
-                Db.Exec(c, "UPDATE Sessions SET Status='prep',StartAt=NULL,EndAt=NULL,PausedAt=NULL,PausedRemainingSec=NULL,ExtraMinutes=0,ExamArchiveAt=NULL,ExamArchiveDir=NULL,ReviewArchiveAt=NULL,ReviewArchiveDir=NULL,ArchiveRun=NULL,ClearStatus=NULL WHERE Id=@p0", id);
+                Db.Exec(c, @"UPDATE Sessions SET Status='prep',StartAt=NULL,EndAt=NULL,PausedAt=NULL,PausedRemainingSec=NULL,ExtraMinutes=0,
+                    ExamArchiveAt=NULL,ExamArchiveDir=NULL,ReviewArchiveAt=NULL,ReviewArchiveDir=NULL,ArchiveRun=NULL,ClearStatus=NULL,
+                    Code=@p0,CodeSalt=@p1,CodeGen=@p2 WHERE Id=@p3", newCode, codeSalt, codeGen, id);
             }
+            Auth.ClearSessionStudents(id);
             ClearAllLoginShots(id);
-            Db.Log("考试 " + id + " 已重新准备（清空作答、评分和快照）");
-            Ok(ctx, new Dictionary<string, object> { { "msg", "已重新准备，可以开始考试" } });
+            Db.Log("考试 " + id + " 已重新准备（清空作答、评分和快照），考试码批次 " + codeGen + " -> " + newCode);
+            Ok(ctx, new Dictionary<string, object> { { "msg", "已重新准备，可以开始考试" }, { "code", newCode }, { "codeGen", codeGen } });
         }
 
         private static void SessionForce(HttpListenerContext ctx)

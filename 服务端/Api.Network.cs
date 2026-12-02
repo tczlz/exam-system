@@ -76,16 +76,12 @@ namespace ExamSystem.Server
             if (refreshCodes)
             {
                 var current = Db.Query("SELECT TOP 1 Id FROM Sessions WHERE Status IN ('prep','scheduled','running','paused') ORDER BY Id DESC");
-                using (var c = Db.OpenMain())
+                foreach (var row in current)
                 {
-                    foreach (var row in current)
-                    {
-                        int id = Db.Val<int>(row, "Id");
-                        if (id > 255) { skipped++; continue; }
-                        var code = ExamCode.Encode(ExamCode.CurrentVersion, id, ip, Cfg.Port);
-                        Db.Exec(c, "UPDATE Sessions SET Code=@p0 WHERE Id=@p1", code, id);
-                        refreshed++;
-                    }
+                    int id = Db.Val<int>(row, "Id");
+                    if (id > 255) { skipped++; continue; }
+                    RefreshSessionCode(id, false);
+                    refreshed++;
                 }
             }
 

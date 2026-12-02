@@ -29,8 +29,9 @@ namespace ExamSystem.Client
         public Dictionary<string, object> Connect(string examCode, string studentCode, string pwd, string machine)
         {
             CodeInfo = ExamCode.Decode(examCode);
-            if (CodeInfo == null) throw new ApiException("考试码不正确，请核对 12 位字符");
-            if (CodeInfo.Version != ExamCode.CurrentVersion) throw new ApiException("考试码版本过旧，请联系监考教师");
+            if (CodeInfo == null) throw new ApiException("考试码不正确，请核对 15 位字符（旧版 12 位也可）");
+            if (CodeInfo.Version != ExamCode.CurrentVersion && CodeInfo.Version != ExamCode.LegacyVersion)
+                throw new ApiException("考试码版本过旧，请联系监考教师");
 
             BaseUrl = "http://" + CodeInfo.Ip + ":" + CodeInfo.Port;
             var r = Post("/api/client/connect", new Dictionary<string, object>

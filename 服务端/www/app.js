@@ -2848,8 +2848,8 @@ async function genCode(id) {
     showModal('本次考试码', `
       <div class="code-big">${esc(d.code)}</div>
       <div class="code-meta">服务器 ${esc(d.ip)}:${d.port}<br>
-      考试端输入考试码连接。</div>
-      <div class="hint" style="margin-top:14px;text-align:center">更换服务器地址后需重新生成。</div>`);
+      15 位考试码，重置考试后自动更换；考试端输入后连接。</div>
+      <div class="hint" style="margin-top:14px;text-align:center">旧版 12 位码在本次升级后仍可识别；更换服务器地址后需重新生成。</div>`);
     loadExamPanel();
   } catch (e) { toast(e.message); }
 }

@@ -66,6 +66,19 @@ namespace ExamSystem.Server
             lock (_lock) _tokens.Clear();
         }
 
+        /// <summary>重置某场考试后，只让该场考生令牌失效；教师端保持登录。</summary>
+        public static void ClearSessionStudents(int sessionId)
+        {
+            lock (_lock)
+            {
+                var dead = new List<string>();
+                foreach (var kv in _tokens)
+                    if (kv.Value != null && kv.Value.Role == "student" && kv.Value.SessionId == sessionId)
+                        dead.Add(kv.Key);
+                foreach (var key in dead) _tokens.Remove(key);
+            }
+        }
+
         private static void Cleanup()
         {
             var dead = new List<string>();

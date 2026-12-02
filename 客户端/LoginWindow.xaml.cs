@@ -31,7 +31,7 @@ namespace ExamSystem.Client
             };
         }
 
-        /// <summary>每 4 位自动插入分隔符，便于对照纸质/屏幕上的考试码</summary>
+        /// <summary>自动插入分隔符：新版 15 位按 5-5-5，旧版 12 位按 4-4-4，便于对照纸质/屏幕上的考试码</summary>
         private void TxtCode_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
         {
             if (_formatting) return;
@@ -39,11 +39,13 @@ namespace ExamSystem.Client
             try
             {
                 var raw = (TxtCode.Text ?? "").ToUpperInvariant().Replace("-", "").Replace(" ", "");
+                int max = 15;
+                int group = raw.Length > 12 ? 5 : 4;
                 var sb = new System.Text.StringBuilder();
-                for (int i = 0; i < raw.Length && i < 12; i++)
+                for (int i = 0; i < raw.Length && i < max; i++)
                 {
                     sb.Append(raw[i]);
-                    if ((i + 1) % 4 == 0 && i < 11) sb.Append('-');
+                    if ((i + 1) % group == 0 && i < raw.Length - 1) sb.Append('-');
                 }
                 var formatted = sb.ToString();
                 if (formatted != TxtCode.Text)
@@ -73,7 +75,8 @@ namespace ExamSystem.Client
             var pwd = TxtPwd.Password;
             TxtMsg.Text = "";
 
-            if (code.Replace("-", "").Replace(" ", "").Length != 12) { TxtMsg.Text = "考试码为 12 位字符，请核对后重试"; return; }
+            var rawCode = code.Replace("-", "").Replace(" ", "");
+            if (rawCode.Length != 15 && rawCode.Length != 12) { TxtMsg.Text = "考试码为 15 位字符（旧版 12 位也可），请核对后重试"; return; }
             if (stu.Length == 0) { TxtMsg.Text = "请输入学号"; return; }
             if (pwd.Length == 0) { TxtMsg.Text = "请输入密码"; return; }
 

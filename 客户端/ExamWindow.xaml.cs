@@ -37,7 +37,7 @@ namespace ExamSystem.Client
 
         private DispatcherTimer _tick, _heartbeat, _save, _poll, _devices, _activities;
         private int _remaining = -1;
-        private bool _loaded, _submitted, _loadingUi, _saving, _offline, _paused, _locked, _capturing, _exitReported, _scanning, _monitorEnabled = true;
+        private bool _loaded, _submitted, _loadingUi, _saving, _offline, _paused, _locked, _capturing, _exitReported, _scanning, _monitorEnabled = true, _forceLogout;
         private HashSet<string> _knownUsb = new HashSet<string>();
         private HashSet<string> _cheatOptions = CheatCatalog.AllSet();
 
@@ -934,11 +934,33 @@ namespace ExamSystem.Client
                 UpdateNet(true);
                 if (_dirty.Count > 0) FlushAsync();
             }
-            catch
+            catch (Exception ex)
             {
+                if (ex.Message != null && ex.Message.EndsWith("|401"))
+                {
+                    ForceRelogin("考试码已重置，当前登录状态已失效，请使用监考教师公布的新考试码重新登录。");
+                    return;
+                }
                 UpdateNet(false);
                 foreach (var v in batch) _violations.Enqueue(v);
             }
+        }
+
+        /// <summary>服务端重置考试并吊销令牌后，不再把关闭窗口记成“中途退出”，直接回登录页。</summary>
+        private void ForceRelogin(string message)
+        {
+            if (_forceLogout) return;
+            _forceLogout = true;
+            try { _heartbeat.Stop(); } catch { }
+            try { _save.Stop(); } catch { }
+            try { _poll.Stop(); } catch { }
+            try { _devices.Stop(); } catch { }
+            try { _activities.Stop(); } catch { }
+            try { _tick.Stop(); } catch { }
+            MessageBox.Show(message, "考试码已更新", MessageBoxButton.OK, MessageBoxImage.Information);
+            var login = new LoginWindow();
+            login.Show();
+            Close();
         }
 
         private void UpdateNet(bool ok)
@@ -1407,6 +1429,7 @@ namespace ExamSystem.Client
 
         private void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            if (_forceLogout) { e.Cancel = false; return; }
             if (_exitReported || _submitted || !_loaded) return;
             if (_capturing)
             {

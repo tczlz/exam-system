@@ -15,8 +15,8 @@
     <AssemblyTitle>考试系统服务器</AssemblyTitle>
     <Product>考试系统</Product>
     <Description>考试系统服务器启动和停止管理器</Description>
-    <FileVersion>1.0.0.0</FileVersion>
-    <Version>1.0.0.0</Version>
+    <FileVersion>2.0.0.0</FileVersion>
+    <Version>2.0.0.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

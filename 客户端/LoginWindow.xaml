@@ -38,9 +38,9 @@
             <StackPanel>
                 <TextBlock Text="考试码" FontSize="13" Foreground="{StaticResource TextMuted}"/>
                 <TextBox x:Name="TxtCode" Margin="0,6,0,0" Height="48" FontSize="22" FontFamily="Consolas"
-                         HorizontalContentAlignment="Center" MaxLength="14" CharacterCasing="Upper"
+                         HorizontalContentAlignment="Center" MaxLength="20" CharacterCasing="Upper"
                          TextChanged="TxtCode_TextChanged" KeyDown="TxtCode_KeyDown"/>
-                <TextBlock Text="考试码由监考教师在考场公布，共 12 位，输入后自动连接服务器"
+                <TextBlock Text="考试码由监考教师在考场公布，共 15 位；旧版 12 位考试码也可用"
                            FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,6,0,0" TextWrapping="Wrap"/>
 
                 <TextBlock Text="学号" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,18,0,0"/>
@@ -64,7 +64,7 @@
             </StackPanel>
         </Border>
 
-        <TextBlock Grid.Row="1" Text="版本号：β 1.0.0" FontSize="12" Foreground="#000000"
+        <TextBlock Grid.Row="1" Text="版本号：β 2.0.0" FontSize="12" Foreground="#000000"
                    HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8"/>
     </Grid>
 </Window>
