@@ -280,7 +280,8 @@ namespace ExamSystem.Server
                 var type = Db.Val<string>(sn, "QType");
                 var display = Db.Val<string>(sn, "DisplayName");
                 decimal full = Db.Val<decimal>(sn, "Score");
-                var opts = Conv.Items(Conv.Obj(Db.Val<string>(sn, "OptionsJson"))["list"]);
+                var optObj = Conv.Obj(Db.Val<string>(sn, "OptionsJson"));
+                var opts = Conv.Items(optObj.ContainsKey("list") ? optObj["list"] : null);
                 var std = Conv.Obj(Db.Val<string>(sn, "AnswerJson"));
 
                 // 标准卷

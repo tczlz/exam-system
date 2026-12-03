@@ -330,6 +330,8 @@ namespace ExamSystem.Server
                         var aText = CellText(cells, "选项A");
                         var reference = aText;
                         if (reference.Length == 0 && anscell.Length > 1) reference = anscell;
+                        // 主观题没有选项，也写入空列表，保持与手工建题的数据结构一致
+                        q["optionsJson"] = Conv.ToJson(new Dictionary<string, object> { { "list", new List<object>() } });
                         q["answerJson"] = Conv.ToJson(new Dictionary<string, object> { { "reference", reference } });
                         q["score"] = 10m;
                         mapped = type;

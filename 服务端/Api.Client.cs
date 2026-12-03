@@ -224,7 +224,8 @@ namespace ExamSystem.Server
                 idx++;
                 int qid = Db.Val<int>(sn, "QuestionId");
                 var opts = new List<Dictionary<string, object>>();
-                foreach (var o in Conv.Items(Conv.Obj(Db.Val<string>(sn, "OptionsJson"))["list"]))
+                var optObj = Conv.Obj(Db.Val<string>(sn, "OptionsJson"));
+                foreach (var o in Conv.Items(optObj.ContainsKey("list") ? optObj["list"] : null))
                     if (o is Dictionary<string, object>) opts.Add((Dictionary<string, object>)o);
 
                 // 选项先按 A、B、C… 还原成统一顺序；考试允许随机时，再按考生独立打乱
