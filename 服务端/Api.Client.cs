@@ -74,7 +74,7 @@ namespace ExamSystem.Server
             if (joined.Count == 0) { Fail(ctx, "你不在本次考试的名单内，无法进入"); return; }
             if (Db.Val<int>(joined[0], "Absent") != 0) { Fail(ctx, "你已缺考，本次考试不能再登录"); return; }
 
-            if (st == "running" && !string.IsNullOrWhiteSpace(machine))
+            if (st == "running" && !ExamSystem.Common.TextCompat.IsBlank(machine))
             {
                 var prev = Db.Query(@"SELECT st.Code,st.Name FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId
                     WHERE ss.SessionId=@p0 AND ss.MachineName=@p1 AND ss.StudentId<>@p2
@@ -402,7 +402,7 @@ namespace ExamSystem.Server
             var savedShots = new List<Dictionary<string, object>>();
             int seq = 1;
 
-            var shotDir = Path.Combine("违规截屏", FileStore.SessionTag(t.SessionId), t.StudentCode);
+            var shotDir = ExamSystem.Common.PathCompat.Combine("违规截屏", FileStore.SessionTag(t.SessionId), t.StudentCode);
             foreach (var item in shots)
             {
                 string base64 = null, clientPath = null;
@@ -416,7 +416,7 @@ namespace ExamSystem.Server
                 {
                     base64 = Convert.ToString(item);
                 }
-                if (string.IsNullOrWhiteSpace(base64)) continue;
+                if (ExamSystem.Common.TextCompat.IsBlank(base64)) continue;
                 try
                 {
                     var bytes = Convert.FromBase64String(base64);
@@ -435,7 +435,7 @@ namespace ExamSystem.Server
 
             // 兼容旧客户端：单张 screenshot。
             var legacyShot = Conv.Get<string>(b, "screenshot", "");
-            if (savedShots.Count == 0 && !string.IsNullOrWhiteSpace(legacyShot))
+            if (savedShots.Count == 0 && !ExamSystem.Common.TextCompat.IsBlank(legacyShot))
             {
                 try
                 {
@@ -481,7 +481,7 @@ namespace ExamSystem.Server
 
         private static bool IsIntegrityType(string type)
         {
-            if (string.IsNullOrWhiteSpace(type)) return false;
+            if (ExamSystem.Common.TextCompat.IsBlank(type)) return false;
             var t = type.Trim();
             return t == "中途退出" || t == "中途登录别人账号";
         }
@@ -500,7 +500,7 @@ namespace ExamSystem.Server
 
         private static bool IsAnomalyType(string type)
         {
-            if (string.IsNullOrWhiteSpace(type)) return false;
+            if (ExamSystem.Common.TextCompat.IsBlank(type)) return false;
             var t = type.Trim();
             return t == "中途退出" || t == "中途登录别人账号" || t == "打开浏览器"
                 || t == "使用USB存储器" || t == "打开Word文档" || t == "打开PDF文档" || t == "打开文本文档"
@@ -521,7 +521,7 @@ namespace ExamSystem.Server
             var t = StudentToken(ctx);
             if (t == null) return;
             var machine = StudentMachine(t.SessionId, t.StudentId);
-            if (string.IsNullOrWhiteSpace(machine)) machine = t.StudentCode;
+            if (ExamSystem.Common.TextCompat.IsBlank(machine)) machine = t.StudentCode;
             var existing = Db.Query("SELECT Id,FilePath FROM LoginShots WHERE SessionId=@p0 AND MachineName=@p1 AND Kind='initial' ORDER BY Id LIMIT 1", t.SessionId, machine);
             if (existing.Count > 0)
             {
@@ -531,11 +531,11 @@ namespace ExamSystem.Server
 
             var b = Body(ctx);
             var base64 = Conv.Get<string>(b, "screenshot", "");
-            if (string.IsNullOrWhiteSpace(base64)) { Fail(ctx, "缺少登录界面截图"); return; }
+            if (ExamSystem.Common.TextCompat.IsBlank(base64)) { Fail(ctx, "缺少登录界面截图"); return; }
             try
             {
                 var bytes = Convert.FromBase64String(base64);
-                var path = FileStore.SaveFile(Path.Combine("登录截图", FileStore.SessionTag(t.SessionId), "初始"),
+                var path = FileStore.SaveFile(ExamSystem.Common.PathCompat.Combine("登录截图", FileStore.SessionTag(t.SessionId), "初始"),
                     DateTime.Now.ToString("yyyyMMdd_HHmmssfff") + "_1.png", bytes, out string sha);
                 var clientPath = Conv.Get<string>(b, "clientPath", "");
                 Db.ExecBoth("INSERT INTO LoginShots(SessionId,StudentId,MachineName,Kind,FilePath,ClientPath,Keep) VALUES(@p0,@p1,@p2,'initial',@p3,@p4,0)",
@@ -562,7 +562,7 @@ namespace ExamSystem.Server
             }
 
             var machine = StudentMachine(t.SessionId, t.StudentId);
-            if (string.IsNullOrWhiteSpace(machine)) machine = t.StudentCode;
+            if (ExamSystem.Common.TextCompat.IsBlank(machine)) machine = t.StudentCode;
             var initial = Db.Query("SELECT Id,FilePath FROM LoginShots WHERE SessionId=@p0 AND MachineName=@p1 AND Kind='initial' ORDER BY Id LIMIT 1", t.SessionId, machine);
             var initialPath = initial.Count > 0 ? Db.Val<string>(initial[0], "FilePath") : null;
             if (initial.Count > 0)
@@ -578,9 +578,9 @@ namespace ExamSystem.Server
 
             var screenshots = Conv.List(b, "screenshots");
             var saved = new List<string>();
-            var dir = Path.Combine("登录截图", FileStore.SessionTag(t.SessionId), "异常");
+            var dir = ExamSystem.Common.PathCompat.Combine("登录截图", FileStore.SessionTag(t.SessionId), "异常");
             int seq = 1;
-            if (!string.IsNullOrWhiteSpace(initialPath))
+            if (!ExamSystem.Common.TextCompat.IsBlank(initialPath))
             {
                 Db.ExecBoth("INSERT OR REPLACE INTO BehaviorShots(BehaviorId,Seq,FilePath,ClientPath) VALUES(@p0,@p1,@p2,@p3)",
                     behaviorId, seq, initialPath, "");
@@ -596,7 +596,7 @@ namespace ExamSystem.Server
                     clientPath = Conv.Get<string>(itemObj, "clientPath", "");
                 }
                 else base64 = Convert.ToString(item);
-                if (string.IsNullOrWhiteSpace(base64)) continue;
+                if (ExamSystem.Common.TextCompat.IsBlank(base64)) continue;
                 try
                 {
                     var bytes = Convert.FromBase64String(base64);
@@ -612,8 +612,8 @@ namespace ExamSystem.Server
             }
             if (seq > 1)
             {
-                var firstPath = !string.IsNullOrWhiteSpace(initialPath) ? initialPath : saved.FirstOrDefault();
-                if (!string.IsNullOrWhiteSpace(firstPath))
+                var firstPath = !ExamSystem.Common.TextCompat.IsBlank(initialPath) ? initialPath : saved.FirstOrDefault();
+                if (!ExamSystem.Common.TextCompat.IsBlank(firstPath))
                     Db.ExecBoth("UPDATE Behaviors SET FilePath=@p0 WHERE Id=@p1 AND (FilePath IS NULL OR FilePath='')", firstPath, behaviorId);
             }
             Ok(ctx, new Dictionary<string, object> { { "attached", true }, { "count", seq - 1 } });
@@ -642,9 +642,9 @@ namespace ExamSystem.Server
                 var rel = Db.Val<string>(row, "FilePath");
                 try
                 {
-                    if (!string.IsNullOrWhiteSpace(rel))
+                    if (!ExamSystem.Common.TextCompat.IsBlank(rel))
                     {
-                        var full = Path.GetFullPath(Path.Combine(Cfg.DataRoot, rel.Replace('/', '\\')));
+                        var full = Path.GetFullPath(ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, rel.Replace('/', '\\')));
                         var root = Path.GetFullPath(Cfg.DataRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
                         if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(full)) File.Delete(full);
                     }
@@ -716,7 +716,7 @@ namespace ExamSystem.Server
             catch { Fail(ctx, "图片数据损坏"); return; }
             if (bytes.Length > 5 * 1024 * 1024) { Fail(ctx, "单张图片不能超过 5MB"); return; }
 
-            var rel = FileStore.SaveFile(Path.Combine("原始文件", FileStore.SessionTag(t.SessionId), t.StudentCode, "Q" + qid),
+            var rel = FileStore.SaveFile(ExamSystem.Common.PathCompat.Combine("原始文件", FileStore.SessionTag(t.SessionId), t.StudentCode, "Q" + qid),
                 "Q" + qid + "_" + DateTime.Now.ToString("HHmmssfff") + ext, bytes, out string sha);
 
             Db.ExecBoth("INSERT INTO Attachments(SessionId,StudentId,QuestionId,RelPath,Format,SizeBytes,Sha256) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6)",

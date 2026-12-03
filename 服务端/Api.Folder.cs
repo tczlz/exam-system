@@ -313,7 +313,7 @@ namespace ExamSystem.Server
                 var rows = Db.Query(c, "SELECT Status FROM Folders WHERE Id=@p0", id);
                 if (rows.Count == 0) { Fail(ctx, "文件夹不存在"); return; }
                 var sub = Folder.Descendants(c, id);
-                var qn = Db.Query(c, "SELECT COUNT(1) n FROM Questions WHERE Status='active' AND FolderId IN (" + string.Join(",", sub.ToArray()) + ")");
+                var qn = Db.Query(c, "SELECT COUNT(1) n FROM Questions WHERE Status='active' AND FolderId IN (" + ExamSystem.Common.TextCompat.JoinInts(sub) + ")");
                 if (Convert.ToInt32(qn[0]["n"]) > 0) { Fail(ctx, "该文件夹（含子文件夹）下还有题目，请先移动或删除题目"); return; }
                 if (sub.Count > 1) { Fail(ctx, "该文件夹下还有子文件夹，请先删除子文件夹"); return; }
                 Db.ExecBoth("UPDATE Folders SET Status='deleted', DeletedAt=GETDATE() WHERE Id=@p0", id);

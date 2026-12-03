@@ -384,11 +384,11 @@ namespace ExamSystem.Server
         {
             try
             {
-                var dir = System.IO.Path.Combine(Program.Cfg.DataRoot, "日志");
+                var dir = ExamSystem.Common.PathCompat.Combine(Program.Cfg.DataRoot, "日志");
                 System.IO.Directory.CreateDirectory(dir);
                 lock (_logLock)
                 {
-                    System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "server-" + DateTime.Now.ToString("yyyyMMdd") + ".log"),
+                    System.IO.File.AppendAllText(ExamSystem.Common.PathCompat.Combine(dir, "server-" + DateTime.Now.ToString("yyyyMMdd") + ".log"),
                         DateTime.Now.ToString("HH:mm:ss.fff") + "  " + msg + Environment.NewLine, System.Text.Encoding.UTF8);
                 }
             }

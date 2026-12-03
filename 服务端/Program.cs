@@ -128,7 +128,7 @@ namespace ExamSystem.Server
         private static Config LoadConfig()
         {
             var exeDir = AppDomain.CurrentDomain.BaseDirectory;
-            var path = Path.Combine(exeDir, "config.json");
+            var path = ExamSystem.Common.PathCompat.Combine(exeDir, "config.json");
             Config cfg;
             if (File.Exists(path))
             {
@@ -137,14 +137,14 @@ namespace ExamSystem.Server
             else
             {
                 cfg = new Config();
-                cfg.DataRoot = Path.Combine(exeDir, "数据");
-                cfg.BackupRoot = Path.Combine(exeDir, "备份");
+                cfg.DataRoot = ExamSystem.Common.PathCompat.Combine(exeDir, "数据");
+                cfg.BackupRoot = ExamSystem.Common.PathCompat.Combine(exeDir, "备份");
                 cfg.DbConn = SqliteConn(cfg.DataRoot, "ExamSystem.db");
                 cfg.BakConn = SqliteConn(cfg.DataRoot, "ExamSystem_Bak.db");
                 File.WriteAllText(path, Conv.Json.Serialize(cfg), Encoding.UTF8);
             }
-            if (string.IsNullOrEmpty(cfg.DataRoot)) cfg.DataRoot = Path.Combine(exeDir, "数据");
-            if (string.IsNullOrEmpty(cfg.BackupRoot)) cfg.BackupRoot = Path.Combine(exeDir, "备份");
+            if (string.IsNullOrEmpty(cfg.DataRoot)) cfg.DataRoot = ExamSystem.Common.PathCompat.Combine(exeDir, "数据");
+            if (string.IsNullOrEmpty(cfg.BackupRoot)) cfg.BackupRoot = ExamSystem.Common.PathCompat.Combine(exeDir, "备份");
             // 旧版本可能留下 LocalDB 连接串；单文件版一律切到 DataRoot 下的 SQLite 文件。
             if (string.IsNullOrEmpty(cfg.DbConn) || cfg.DbConn.IndexOf("LocalDB", StringComparison.OrdinalIgnoreCase) >= 0 || cfg.DbConn.IndexOf("Initial Catalog", StringComparison.OrdinalIgnoreCase) >= 0)
                 cfg.DbConn = SqliteConn(cfg.DataRoot, "ExamSystem.db");
@@ -155,14 +155,14 @@ namespace ExamSystem.Server
 
         private static string SqliteConn(string dataRoot, string fileName)
         {
-            var db = Path.Combine(dataRoot, fileName);
+            var db = ExamSystem.Common.PathCompat.Combine(dataRoot, fileName);
             return "Data Source=" + db + ";Version=3;Journal Mode=WAL;Synchronous=Normal;";
         }
 
         /// <summary>把当前配置写回 exe 同目录 config.json</summary>
         public static void SaveConfig()
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
+            var path = ExamSystem.Common.PathCompat.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
             File.WriteAllText(path, Conv.Json.Serialize(Cfg), Encoding.UTF8);
         }
 

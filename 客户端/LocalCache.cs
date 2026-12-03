@@ -11,7 +11,7 @@ namespace ExamSystem.Client
         {
             get
             {
-                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ExamSystemClient");
+                var dir = ExamSystem.Common.PathCompat.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ExamSystemClient");
                 if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 return dir;
             }
@@ -20,7 +20,7 @@ namespace ExamSystem.Client
         private static string PathOf(string key)
         {
             var safe = key.Replace("\\", "_").Replace("/", "_");
-            return Path.Combine(Dir, "cache-" + safe + ".json");
+            return ExamSystem.Common.PathCompat.Combine(Dir, "cache-" + safe + ".json");
         }
 
         public static void Save(string key, Dictionary<string, object> answers)
@@ -57,7 +57,7 @@ namespace ExamSystem.Client
         }
 
         // ---------- 本机档案（记住学号/机器名） ----------
-        private static string ProfilePath { get { return Path.Combine(Dir, "profile.json"); } }
+        private static string ProfilePath { get { return ExamSystem.Common.PathCompat.Combine(Dir, "profile.json"); } }
 
         public static Dictionary<string, object> LoadProfile()
         {

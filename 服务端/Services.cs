@@ -16,7 +16,7 @@ namespace ExamSystem.Server
 
         public static Dictionary<string, object> Obj(string json)
         {
-            if (string.IsNullOrWhiteSpace(json)) return new Dictionary<string, object>();
+            if (ExamSystem.Common.TextCompat.IsBlank(json)) return new Dictionary<string, object>();
             var o = Json.DeserializeObject(json);
             if (o is Dictionary<string, object>) return (Dictionary<string, object>)o;
             return new Dictionary<string, object>();
@@ -247,28 +247,28 @@ namespace ExamSystem.Server
     {
         public static string SessionTag(int sessionId) => "S" + sessionId.ToString("D3");
 
-        public static string Data(string sub) => System.IO.Path.Combine(Program.Cfg.DataRoot, sub);
+        public static string Data(string sub) => ExamSystem.Common.PathCompat.Combine(Program.Cfg.DataRoot, sub);
 
         public static string SaveFile(string subDir, string fileName, byte[] bytes, out string sha)
         {
-            var dir = System.IO.Path.Combine(Program.Cfg.DataRoot, subDir);
+            var dir = ExamSystem.Common.PathCompat.Combine(Program.Cfg.DataRoot, subDir);
             System.IO.Directory.CreateDirectory(dir);
-            var full = System.IO.Path.Combine(dir, fileName);
+            var full = ExamSystem.Common.PathCompat.Combine(dir, fileName);
             int seq = 1;
             while (System.IO.File.Exists(full))
             {
                 var nameNoExt = System.IO.Path.GetFileNameWithoutExtension(fileName);
                 var ext = System.IO.Path.GetExtension(fileName);
-                full = System.IO.Path.Combine(dir, nameNoExt + "_" + (++seq) + ext);
+                full = ExamSystem.Common.PathCompat.Combine(dir, nameNoExt + "_" + (++seq) + ext);
             }
             System.IO.File.WriteAllBytes(full, bytes);
             sha = Sha256Bytes(bytes);
             // 原始文件区双备份
             try
             {
-                var bakDir = System.IO.Path.Combine(Program.Cfg.BackupRoot, "原始文件备份", subDir);
+                var bakDir = ExamSystem.Common.PathCompat.Combine(Program.Cfg.BackupRoot, "原始文件备份", subDir);
                 System.IO.Directory.CreateDirectory(bakDir);
-                System.IO.File.WriteAllBytes(System.IO.Path.Combine(bakDir, System.IO.Path.GetFileName(full)), bytes);
+                System.IO.File.WriteAllBytes(ExamSystem.Common.PathCompat.Combine(bakDir, System.IO.Path.GetFileName(full)), bytes);
             }
             catch (Exception ex) { Db.Log("原始文件备份失败: " + ex.Message); }
             return subDir.Replace('\\', '/') + "/" + System.IO.Path.GetFileName(full);
@@ -305,10 +305,10 @@ namespace ExamSystem.Server
         {
             try
             {
-                var dir = System.IO.Path.Combine(Program.Cfg.BackupRoot, subDir);
+                var dir = ExamSystem.Common.PathCompat.Combine(Program.Cfg.BackupRoot, subDir);
                 System.IO.Directory.CreateDirectory(dir);
                 bool rootLevel = string.IsNullOrEmpty(subDir);
-                var file = System.IO.Path.Combine(dir, rootLevel ? "db.tmp" : "数据库_" + tag + ".db");
+                var file = ExamSystem.Common.PathCompat.Combine(dir, rootLevel ? "db.tmp" : "数据库_" + tag + ".db");
 
                 // 保证 WAL 中的数据已经合并到主库文件，再复制。
                 using (var c = Db.OpenMain())
@@ -323,7 +323,7 @@ namespace ExamSystem.Server
                     // 定时数据库快照也只保留数字目录与数字压缩包，不再留下明文的数据库文件。
                     var digits = DigitsOnly(tag);
                     if (digits.Length == 0) digits = DateTime.Now.ToString("yyyyMMddHHmmss");
-                    var pkgDir = System.IO.Path.Combine(dir, digits);
+                    var pkgDir = ExamSystem.Common.PathCompat.Combine(dir, digits);
                     ArchiveStorage.WritePackage(pkgDir, new List<ArchiveBlob>
                     {
                         new ArchiveBlob("1", System.IO.File.ReadAllBytes(file))
@@ -379,11 +379,11 @@ namespace ExamSystem.Server
                     {
                         var digits = DigitsOnly(System.IO.Path.GetFileNameWithoutExtension(old));
                         if (digits.Length == 0) digits = DateTime.Now.ToString("yyyyMMddHHmmss");
-                        var pkgDir = System.IO.Path.Combine(root, digits);
+                        var pkgDir = ExamSystem.Common.PathCompat.Combine(root, digits);
                         var n = 1;
-                        while (System.IO.Directory.Exists(pkgDir) && System.IO.File.Exists(System.IO.Path.Combine(pkgDir, "1")))
+                        while (System.IO.Directory.Exists(pkgDir) && System.IO.File.Exists(ExamSystem.Common.PathCompat.Combine(pkgDir, "1")))
                         {
-                            pkgDir = System.IO.Path.Combine(root, digits + n.ToString());
+                            pkgDir = ExamSystem.Common.PathCompat.Combine(root, digits + n.ToString());
                             n++;
                         }
                         ArchiveStorage.WritePackage(pkgDir, new List<ArchiveBlob>
@@ -408,8 +408,8 @@ namespace ExamSystem.Server
         {
             try
             {
-                var src = System.IO.Path.Combine(Program.Cfg.DataRoot, "原始文件");
-                var dir = System.IO.Path.Combine(Program.Cfg.BackupRoot, tag);
+                var src = ExamSystem.Common.PathCompat.Combine(Program.Cfg.DataRoot, "原始文件");
+                var dir = ExamSystem.Common.PathCompat.Combine(Program.Cfg.BackupRoot, tag);
                 System.IO.Directory.CreateDirectory(dir);
                 var sb = new StringBuilder();
                 int count = 0;
@@ -418,14 +418,14 @@ namespace ExamSystem.Server
                     foreach (var f in System.IO.Directory.GetFiles(src, "*", System.IO.SearchOption.AllDirectories))
                     {
                         var rel = f.Substring(src.Length).TrimStart('\\');
-                        var dst = System.IO.Path.Combine(dir, "原始文件备份", rel);
+                        var dst = ExamSystem.Common.PathCompat.Combine(dir, "原始文件备份", rel);
                         System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dst));
                         System.IO.File.Copy(f, dst, true);
                         sb.AppendLine(rel + "\t" + new System.IO.FileInfo(f).Length + "\t" + FileStore.Sha256File(f));
                         count++;
                     }
                 }
-                var manifest = System.IO.Path.Combine(dir, "文件清单_" + tag + ".txt");
+                var manifest = ExamSystem.Common.PathCompat.Combine(dir, "文件清单_" + tag + ".txt");
                 System.IO.File.WriteAllText(manifest, sb.ToString(), Encoding.UTF8);
                 Db.Log("原始文件镜像完成，共 " + count + " 个文件");
                 return manifest;
@@ -445,7 +445,7 @@ namespace ExamSystem.Server
         {
             try
             {
-                var dir = System.IO.Path.Combine(Program.Cfg.BackupRoot, subDir);
+                var dir = ExamSystem.Common.PathCompat.Combine(Program.Cfg.BackupRoot, subDir);
                 System.IO.Directory.CreateDirectory(dir);
                 var dbFile = DbSnapshot(subDir, tag);
                 var manifest = new StringBuilder();
@@ -459,10 +459,10 @@ namespace ExamSystem.Server
                 var dataRoot = Program.Cfg.DataRoot;
                 var items = new[]
                 {
-                    new { Src = System.IO.Path.Combine(dataRoot, "答案归档", FileStore.SessionTag(sessionId)), Dst = System.IO.Path.Combine("答案归档", FileStore.SessionTag(sessionId)) },
-                    new { Src = System.IO.Path.Combine(dataRoot, "违规截屏", FileStore.SessionTag(sessionId)), Dst = System.IO.Path.Combine("违规截屏", FileStore.SessionTag(sessionId)) },
-                    new { Src = System.IO.Path.Combine(dataRoot, "登录截图", FileStore.SessionTag(sessionId)), Dst = System.IO.Path.Combine("登录截图", FileStore.SessionTag(sessionId)) },
-                    new { Src = System.IO.Path.Combine(dataRoot, "原始文件"), Dst = "原始文件" }
+                    new { Src = ExamSystem.Common.PathCompat.Combine(dataRoot, "答案归档", FileStore.SessionTag(sessionId)), Dst = ExamSystem.Common.PathCompat.Combine("答案归档", FileStore.SessionTag(sessionId)) },
+                    new { Src = ExamSystem.Common.PathCompat.Combine(dataRoot, "违规截屏", FileStore.SessionTag(sessionId)), Dst = ExamSystem.Common.PathCompat.Combine("违规截屏", FileStore.SessionTag(sessionId)) },
+                    new { Src = ExamSystem.Common.PathCompat.Combine(dataRoot, "登录截图", FileStore.SessionTag(sessionId)), Dst = ExamSystem.Common.PathCompat.Combine("登录截图", FileStore.SessionTag(sessionId)) },
+                    new { Src = ExamSystem.Common.PathCompat.Combine(dataRoot, "原始文件"), Dst = "原始文件" }
                 };
                 int count = 0;
                 foreach (var item in items)
@@ -471,7 +471,7 @@ namespace ExamSystem.Server
                     foreach (var f in System.IO.Directory.GetFiles(item.Src, "*", System.IO.SearchOption.AllDirectories))
                     {
                         var relInSrc = f.Substring(item.Src.Length).TrimStart('\\');
-                        var dst = System.IO.Path.Combine(dir, item.Dst, relInSrc);
+                        var dst = ExamSystem.Common.PathCompat.Combine(dir, item.Dst, relInSrc);
                         System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dst));
                         System.IO.File.Copy(f, dst, true);
                         var relToData = f.Substring(dataRoot.Length).TrimStart('\\');
@@ -479,7 +479,7 @@ namespace ExamSystem.Server
                         count++;
                     }
                 }
-                var manifestFile = System.IO.Path.Combine(dir, "文件清单_" + tag + ".txt");
+                var manifestFile = ExamSystem.Common.PathCompat.Combine(dir, "文件清单_" + tag + ".txt");
                 System.IO.File.WriteAllText(manifestFile, manifest.ToString(), Encoding.UTF8);
 
                 // 独立备份也收敛为一个数字命名的加密压缩包，目录内不再保留明文数据文件。

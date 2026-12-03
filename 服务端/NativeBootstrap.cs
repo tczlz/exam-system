@@ -18,18 +18,18 @@ namespace ExamSystem.Server
                 : "native.x86.SQLite.Interop.dll";
 
             string baseDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-            string nativeDir = Path.Combine(baseDir, arch);
+            string nativeDir = ExamSystem.Common.PathCompat.Combine(baseDir, arch);
             try
             {
                 Directory.CreateDirectory(nativeDir);
-                Extract(resource, Path.Combine(nativeDir, "SQLite.Interop.dll"));
+                Extract(resource, ExamSystem.Common.PathCompat.Combine(nativeDir, "SQLite.Interop.dll"));
                 nativeDir = Path.GetFullPath(nativeDir);
             }
             catch
             {
-                nativeDir = Path.Combine(Path.GetTempPath(), "ExamSystemNative", arch);
+                nativeDir = ExamSystem.Common.PathCompat.Combine(Path.GetTempPath(), "ExamSystemNative", arch);
                 Directory.CreateDirectory(nativeDir);
-                Extract(resource, Path.Combine(nativeDir, "SQLite.Interop.dll"));
+                Extract(resource, ExamSystem.Common.PathCompat.Combine(nativeDir, "SQLite.Interop.dll"));
             }
             SetDllDirectory(nativeDir);
         }

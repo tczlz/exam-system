@@ -107,7 +107,7 @@ namespace ExamSystem.Server
             foreach (var sn in snaps)
             {
                 string secName = Db.Val<string>(sn, "SectionName");
-                if (string.IsNullOrWhiteSpace(secName)) secName = QTypeName(Db.Val<string>(sn, "QType")) + "（未命名）";
+                if (ExamSystem.Common.TextCompat.IsBlank(secName)) secName = QTypeName(Db.Val<string>(sn, "QType")) + "（未命名）";
                 var last = blocks.Count > 0 ? blocks[blocks.Count - 1] : null;
                 if (last == null || !string.Equals(last.Name, secName, StringComparison.Ordinal))
                 {
@@ -119,7 +119,7 @@ namespace ExamSystem.Server
             }
 
             string reviewerText = Db.Val<string>(sessions[0], "ReviewerText");
-            if (string.IsNullOrWhiteSpace(reviewerText)) reviewerText = "xxx";
+            if (ExamSystem.Common.TextCompat.IsBlank(reviewerText)) reviewerText = "xxx";
             return new PackagePaper
             {
                 Paper = papers[0],
@@ -439,7 +439,7 @@ namespace ExamSystem.Server
                 foreach (var a in Conv.Items(b))
                 {
                     var val = Convert.ToString(a);
-                    if (!string.IsNullOrWhiteSpace(val)) alts.Add(val);
+                    if (!ExamSystem.Common.TextCompat.IsBlank(val)) alts.Add(val);
                 }
                 if (alts.Count > 0)
                     AddTextPart(parts, "第" + no + "空：" + string.Join(" / ", alts.ToArray()));
@@ -455,7 +455,7 @@ namespace ExamSystem.Server
                 if (string.IsNullOrEmpty(rel)) continue;
                 try
                 {
-                    var full = Path.Combine(Cfg.DataRoot, rel.Replace('/', '\\'));
+                    var full = ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, rel.Replace('/', '\\'));
                     if (!File.Exists(full)) { parts.Add(MutedPart("[作答图片缺失]")); continue; }
                     var bytes = File.ReadAllBytes(full);
                     if (bytes.Length > 10 * 1024 * 1024) { parts.Add(MutedPart("[作答图片过大]")); continue; }

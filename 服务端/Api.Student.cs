@@ -19,8 +19,8 @@ namespace ExamSystem.Server
 
         public static void StudentTemplate(HttpListenerContext ctx)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "www", "template", StudentTemplateName);
-            if (!File.Exists(path)) path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "template", StudentTemplateName);
+            var path = ExamSystem.Common.PathCompat.Combine(AppDomain.CurrentDomain.BaseDirectory, "www", "template", StudentTemplateName);
+            if (!File.Exists(path)) path = ExamSystem.Common.PathCompat.Combine(AppDomain.CurrentDomain.BaseDirectory, "template", StudentTemplateName);
             if (!File.Exists(path)) { Fail(ctx, "服务端缺少考生信息导入模板文件"); return; }
             var bytes = File.ReadAllBytes(path);
             ctx.Response.StatusCode = 200;

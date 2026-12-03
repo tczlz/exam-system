@@ -262,7 +262,7 @@ namespace ExamSystem.Server
             if (string.IsNullOrEmpty(text)) return "";
             var sb = new StringBuilder(text.Length);
             foreach (char c in text)
-                if (XmlConvert.IsXmlChar(c)) sb.Append(c);
+                if (ExamSystem.Common.XmlCompat.IsXmlChar(c)) sb.Append(c);
             return SecurityElement.Escape(sb.ToString());
         }
     }

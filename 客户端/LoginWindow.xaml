@@ -4,7 +4,7 @@
         Title="在线考试 · 考生登录" Height="640" Width="480"
         WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
         Icon="app.ico"
-        Background="{StaticResource PageBg}" FontFamily="Microsoft YaHei UI">
+        Background="{StaticResource PageBg}" FontFamily="Microsoft YaHei">
 
     <Grid>
         <Grid.RowDefinitions>
@@ -32,9 +32,6 @@
         </Border>
 
         <Border Grid.Row="1" Margin="26,-30,26,30" Background="White" CornerRadius="12" Padding="28,26">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="24" ShadowDepth="4" Opacity="0.10" Color="#1F3F7C"/>
-            </Border.Effect>
             <StackPanel>
                 <TextBlock Text="考试码" FontSize="13" Foreground="{StaticResource TextMuted}"/>
                 <TextBox x:Name="TxtCode" Margin="0,6,0,0" Height="48" FontSize="22" FontFamily="Consolas"

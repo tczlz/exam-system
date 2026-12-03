@@ -81,7 +81,7 @@ namespace ExamSystem.Server
             foreach (var sn in snaps)
             {
                 string secName = Db.Val<string>(sn, "SectionName");
-                if (string.IsNullOrWhiteSpace(secName)) secName = QTypeName(Db.Val<string>(sn, "QType")) + "（未命名）";
+                if (ExamSystem.Common.TextCompat.IsBlank(secName)) secName = QTypeName(Db.Val<string>(sn, "QType")) + "（未命名）";
                 var last = blocks.Count > 0 ? blocks[blocks.Count - 1] : null;
                 if (last == null || !string.Equals(last.Name, secName, StringComparison.Ordinal))
                 {
@@ -105,7 +105,7 @@ namespace ExamSystem.Server
             var sess = sessions[0];
             var name = Db.Val<string>(papers[0], "Name");
             var reviewerText = Db.Val<string>(sess, "ReviewerText");
-            if (string.IsNullOrWhiteSpace(reviewerText)) reviewerText = "xxx";
+            if (ExamSystem.Common.TextCompat.IsBlank(reviewerText)) reviewerText = "xxx";
             var reviewerHtml = ReviewerHtml(sess, reviewerText);
             var examDate = ExamDateText(sess);
             var sb = new StringBuilder(32 * 1024);
@@ -230,7 +230,7 @@ namespace ExamSystem.Server
                     if (bytes != null && bytes.Length > 0)
                     {
                         var mime = Db.Val<string>(rows[0], "Mime");
-                        if (string.IsNullOrWhiteSpace(mime)) mime = "image/png";
+                        if (ExamSystem.Common.TextCompat.IsBlank(mime)) mime = "image/png";
                         return "<img class=\"reviewer-img\" src=\"data:" + mime + ";base64," + Convert.ToBase64String(bytes) + "\" alt=\"评卷人\">";
                     }
                 }
@@ -241,7 +241,7 @@ namespace ExamSystem.Server
         private static string ExamDateText(Dictionary<string, object> session)
         {
             var raw = Db.Val<string>(session, "StartAt");
-            if (string.IsNullOrWhiteSpace(raw)) return "年 月 日";
+            if (ExamSystem.Common.TextCompat.IsBlank(raw)) return "年 月 日";
             DateTime t;
             if (DateTime.TryParse(raw, out t)) return t.ToString("yyyy年MM月dd日");
             return raw;
@@ -298,7 +298,7 @@ namespace ExamSystem.Server
 
             var body = RichText(Db.Val<string>(ans, "text"));
             body += AttachmentsHtml(atts);
-            return string.IsNullOrWhiteSpace(body) ? "<span class=\"no\">（未作答）</span>" : body;
+            return ExamSystem.Common.TextCompat.IsBlank(body) ? "<span class=\"no\">（未作答）</span>" : body;
         }
 
         private static string StandardAnswerText(string qtype, Dictionary<string, object> ans, List<Dictionary<string, object>> opts)
@@ -320,7 +320,7 @@ namespace ExamSystem.Server
                 return string.IsNullOrEmpty(text) ? "（未设置标准答案）" : text;
             }
             var reference = Db.Val<string>(ans, "reference");
-            return string.IsNullOrWhiteSpace(reference) ? "（未设置参考答案）" : RichText(reference);
+            return ExamSystem.Common.TextCompat.IsBlank(reference) ? "（未设置参考答案）" : RichText(reference);
         }
 
         private static string KeyText(List<string> keys, List<Dictionary<string, object>> opts)
@@ -354,7 +354,7 @@ namespace ExamSystem.Server
                 foreach (var a in Conv.Items(b))
                 {
                     var val = Convert.ToString(a);
-                    if (!string.IsNullOrWhiteSpace(val)) alts.Add(RichText(val));
+                    if (!ExamSystem.Common.TextCompat.IsBlank(val)) alts.Add(RichText(val));
                 }
                 if (alts.Count > 0) parts.Add("第" + no + "空：" + string.Join(" / ", alts.ToArray()));
             }
@@ -378,7 +378,7 @@ namespace ExamSystem.Server
                 if (string.IsNullOrEmpty(rel)) continue;
                 try
                 {
-                    var full = Path.Combine(Cfg.DataRoot, rel.Replace('/', '\\'));
+                    var full = ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, rel.Replace('/', '\\'));
                     if (!File.Exists(full)) { sb.Append("<div class=\"no\">[作答图片缺失]</div>"); continue; }
                     var bytes = File.ReadAllBytes(full);
                     if (bytes.Length > 10 * 1024 * 1024) { sb.Append("<div class=\"no\">[作答图片过大]</div>"); continue; }
@@ -416,7 +416,7 @@ namespace ExamSystem.Server
 
         private static string SectionHeading(string name, int no, string qtype)
         {
-            name = string.IsNullOrWhiteSpace(name) ? QTypeName(qtype) : name.Trim();
+            name = ExamSystem.Common.TextCompat.IsBlank(name) ? QTypeName(qtype) : name.Trim();
             return Regex.IsMatch(name, @"^[一二三四五六七八九十百]+、") ? name : CnSection(no) + "、" + name;
         }
 
@@ -427,7 +427,7 @@ namespace ExamSystem.Server
 
         private static string He(string s)
         {
-            return WebUtility.HtmlEncode(s ?? "");
+            return ExamSystem.Common.WebCompat.HtmlEncode(s ?? "");
         }
 
         private static string RichText(string text)

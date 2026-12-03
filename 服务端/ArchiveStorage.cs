@@ -17,7 +17,7 @@ namespace ExamSystem.Server
 
         internal static string PackagePath(string dir)
         {
-            return Path.Combine(dir, PackageName);
+            return ExamSystem.Common.PathCompat.Combine(dir, PackageName);
         }
 
         internal static bool HasPackage(string dir)

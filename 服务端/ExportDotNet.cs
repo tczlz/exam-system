@@ -422,7 +422,7 @@ namespace ExamSystem.Server
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(s)) return null;
+                if (ExamSystem.Common.TextCompat.IsBlank(s)) return null;
                 var comma = s.IndexOf(',');
                 if (s.StartsWith("data:") && comma > 0) s = s.Substring(comma + 1);
                 return Convert.FromBase64String(s);
@@ -439,7 +439,7 @@ namespace ExamSystem.Server
 
         private static byte[] BuildPdf(Dictionary<string, object> data, Dictionary<string, object> student, string kind)
         {
-            string temp = Path.Combine(Path.GetTempPath(), "ExamPdf_" + Guid.NewGuid().ToString("N"));
+            string temp = ExamSystem.Common.PathCompat.Combine(Path.GetTempPath(), "ExamPdf_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp);
             try
             {
@@ -627,7 +627,7 @@ namespace ExamSystem.Server
                 var bytes = TryBase64(reviewerImage);
                 if (bytes != null && bytes.Length > 0)
                 {
-                    var file = Path.Combine(temp, "reviewer_" + Guid.NewGuid().ToString("N") + ".png");
+                    var file = ExamSystem.Common.PathCompat.Combine(temp, "reviewer_" + Guid.NewGuid().ToString("N") + ".png");
                     File.WriteAllBytes(file, bytes);
                     var img = p.AddImage(file);
                     img.LockAspectRatio = true;
@@ -668,7 +668,7 @@ namespace ExamSystem.Server
                     var bytes = TryBase64(Conv.Get<string>(part, "data", ""));
                     if (bytes != null && bytes.Length > 0)
                     {
-                        var file = Path.Combine(temp, "img_" + Guid.NewGuid().ToString("N") + ".png");
+                        var file = ExamSystem.Common.PathCompat.Combine(temp, "img_" + Guid.NewGuid().ToString("N") + ".png");
                         File.WriteAllBytes(file, bytes);
                         var ip = sec.AddParagraph();
                         ip.Format.SpaceBefore = Unit.FromPoint(2);

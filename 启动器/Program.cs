@@ -75,7 +75,7 @@ namespace ExamSystem.ServerManager
             MinimizeBox = true;
             ClientSize = new Size(560, 400);
             BackColor = Color.FromArgb(244, 247, 251);
-            Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point, 134);
+            Font = new Font("Microsoft YaHei", 9F, FontStyle.Regular, GraphicsUnit.Point, 134);
             AutoScaleMode = AutoScaleMode.Dpi;
 
             var header = new Panel
@@ -122,7 +122,7 @@ namespace ExamSystem.ServerManager
                 Text = "考试系统服务器",
                 Location = new Point(80, 16),
                 AutoSize = true,
-                Font = new Font("Microsoft YaHei UI", 17F, FontStyle.Bold, GraphicsUnit.Point, 134),
+                Font = new Font("Microsoft YaHei", 17F, FontStyle.Bold, GraphicsUnit.Point, 134),
                 ForeColor = Color.FromArgb(28, 45, 66)
             };
             header.Controls.Add(title);
@@ -150,7 +150,7 @@ namespace ExamSystem.ServerManager
                 Text = "●",
                 Location = new Point(16, 14),
                 AutoSize = true,
-                Font = new Font("Microsoft YaHei UI", 18F, FontStyle.Regular, GraphicsUnit.Point, 134),
+                Font = new Font("Microsoft YaHei", 18F, FontStyle.Regular, GraphicsUnit.Point, 134),
                 ForeColor = Color.FromArgb(144, 156, 170)
             };
             card.Controls.Add(_dot);
@@ -160,7 +160,7 @@ namespace ExamSystem.ServerManager
                 Text = "未启动",
                 Location = new Point(46, 12),
                 AutoSize = true,
-                Font = new Font("Microsoft YaHei UI", 18F, FontStyle.Bold, GraphicsUnit.Point, 134),
+                Font = new Font("Microsoft YaHei", 18F, FontStyle.Bold, GraphicsUnit.Point, 134),
                 ForeColor = Color.FromArgb(28, 45, 66)
             };
             card.Controls.Add(_status);
@@ -220,7 +220,7 @@ namespace ExamSystem.ServerManager
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(34, 150, 86),
                 ForeColor = Color.White,
-                Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point, 134),
+                Font = new Font("Microsoft YaHei", 10F, FontStyle.Bold, GraphicsUnit.Point, 134),
                 Cursor = Cursors.Hand
             };
             _btnStart.FlatAppearance.BorderSize = 0;
@@ -236,7 +236,7 @@ namespace ExamSystem.ServerManager
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.White,
                 ForeColor = Color.FromArgb(196, 62, 62),
-                Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point, 134),
+                Font = new Font("Microsoft YaHei", 10F, FontStyle.Bold, GraphicsUnit.Point, 134),
                 Cursor = Cursors.Hand
             };
             _btnStop.FlatAppearance.BorderSize = 1;

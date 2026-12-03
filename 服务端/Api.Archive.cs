@@ -77,7 +77,7 @@ namespace ExamSystem.Server
 
                 var tag = DateTime.Now.ToString("yyyyMMdd_HHmmss");
                 var subDir = "S" + sessionId.ToString("D3") + "_考试归档_" + tag;
-                var dir = Path.Combine(Cfg.BackupRoot, subDir);
+                var dir = ExamSystem.Common.PathCompat.Combine(Cfg.BackupRoot, subDir);
                 using (var c = Db.OpenMain())
                     Db.Exec(c, "UPDATE Sessions SET Status='archived',ExamArchiveAt=GETDATE(),ExamArchiveDir=@p0 WHERE Id=@p1", dir, sessionId);
 
@@ -149,7 +149,7 @@ namespace ExamSystem.Server
 
                 var tag = DateTime.Now.ToString("yyyyMMdd_HHmmss");
                 var subDir = "S" + sessionId.ToString("D3") + "_阅卷归档_" + tag;
-                var dir = Path.Combine(Cfg.BackupRoot, subDir);
+                var dir = ExamSystem.Common.PathCompat.Combine(Cfg.BackupRoot, subDir);
                 using (var c = Db.OpenMain())
                     Db.Exec(c, "UPDATE Sessions SET ReviewArchiveAt=GETDATE(),ReviewArchiveDir=@p0 WHERE Id=@p1", dir, sessionId);
 
@@ -250,7 +250,7 @@ namespace ExamSystem.Server
             var scoreMap = new Dictionary<int, decimal>();
             foreach (var s in scores) scoreMap[Db.Val<int>(s, "QuestionId")] = Db.Val<decimal>(s, "Score");
 
-            var dir = Path.Combine(Cfg.DataRoot, "答案归档", FileStore.SessionTag(sessionId), phase, run, code);
+            var dir = ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, "答案归档", FileStore.SessionTag(sessionId), phase, run, code);
             Directory.CreateDirectory(dir);
 
             var sbAnswer = new StringBuilder();
@@ -360,7 +360,7 @@ namespace ExamSystem.Server
             // 清理旧版遗留的中英文散落文件，避免归档目录继续保留明文数据。
             foreach (var oldName in new[] { "答卷.txt", "题目快照.txt", "作答时间线.txt", "归档摘要.txt" })
             {
-                var oldFile = Path.Combine(dir, oldName);
+                var oldFile = ExamSystem.Common.PathCompat.Combine(dir, oldName);
                 try
                 {
                     if (File.Exists(oldFile))
@@ -430,12 +430,12 @@ namespace ExamSystem.Server
             if (ans == null) return false;
             var keys = ans.ContainsKey("keys") ? ans["keys"] as System.Collections.IList : null;
             if (keys != null)
-                foreach (var k in keys) if (!string.IsNullOrWhiteSpace(Convert.ToString(k))) return true;
+                foreach (var k in keys) if (!ExamSystem.Common.TextCompat.IsBlank(Convert.ToString(k))) return true;
             var blanks = ans.ContainsKey("blanks") ? ans["blanks"] as System.Collections.IList : null;
             if (blanks != null)
-                foreach (var b in blanks) if (!string.IsNullOrWhiteSpace(Convert.ToString(b))) return true;
+                foreach (var b in blanks) if (!ExamSystem.Common.TextCompat.IsBlank(Convert.ToString(b))) return true;
             var text = Conv.Get<string>(ans, "text", "");
-            if (!string.IsNullOrWhiteSpace(text)) return true;
+            if (!ExamSystem.Common.TextCompat.IsBlank(text)) return true;
             var imgs = ans.ContainsKey("images") ? ans["images"] as System.Collections.IList : null;
             return imgs != null && imgs.Count > 0;
         }
@@ -543,7 +543,7 @@ namespace ExamSystem.Server
                 foreach (var im in imgs)
                 {
                     var rel = Db.Val<string>(im, "RelPath");
-                    var full = Path.Combine(Cfg.DataRoot, rel.Replace('/', '\\'));
+                    var full = ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, rel.Replace('/', '\\'));
                     if (!File.Exists(full)) issues.Add("图片文件缺失: " + rel);
                 }
 
@@ -622,7 +622,7 @@ namespace ExamSystem.Server
         {
             var rel = Qs(ctx, "path");
             if (string.IsNullOrEmpty(rel)) { Fail(ctx, "缺少 path"); return; }
-            var full = Path.Combine(Cfg.DataRoot, rel.Replace('/', '\\'));
+            var full = ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, rel.Replace('/', '\\'));
             if (!File.Exists(full)) { ctx.Response.StatusCode = 404; ctx.Response.Close(); return; }
             var ext = Path.GetExtension(full).ToLowerInvariant();
             ctx.Response.ContentType = ext == ".png" ? "image/png" : (ext == ".jpg" || ext == ".jpeg" ? "image/jpeg" : "application/octet-stream");

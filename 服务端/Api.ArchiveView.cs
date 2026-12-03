@@ -444,8 +444,8 @@ namespace ExamSystem.Server
         {
             if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(name)) return null;
             if (Path.GetFileName(name) != name) return null;
-            var full = Path.GetFullPath(Path.Combine(dir, name));
-            var root = Path.GetFullPath(Path.Combine(Cfg.DataRoot, "答案归档"));
+            var full = Path.GetFullPath(ExamSystem.Common.PathCompat.Combine(dir, name));
+            var root = Path.GetFullPath(ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, "答案归档"));
             if (!UnderRoot(full, root)) return null;
             return File.Exists(full) ? full : null;
         }
@@ -454,7 +454,7 @@ namespace ExamSystem.Server
         {
             if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(rel)) return null;
             if (Path.IsPathRooted(rel) || rel.Contains("..")) return null;
-            var full = Path.GetFullPath(Path.Combine(dir, rel));
+            var full = Path.GetFullPath(ExamSystem.Common.PathCompat.Combine(dir, rel));
             if (!UnderRoot(full, Path.GetFullPath(dir))) return null;
             return File.Exists(full) ? full : null;
         }

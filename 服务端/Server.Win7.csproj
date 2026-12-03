@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="3.5" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{1A2B3C4D-1002-4A2B-9C3D-000000000002}</ProjectGuid>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>ExamSystem.Server</RootNamespace>
+    <AssemblyName>ExamSystem.Server</AssemblyName>
+    <TargetFrameworkVersion>v3.5</TargetFrameworkVersion>
+    <TargetFrameworkRootPath>C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework</TargetFrameworkRootPath>
+    <LangVersion>7.3</LangVersion>
+    <CscToolPath>C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\Roslyn</CscToolPath>
+    <CscToolExe>csc.exe</CscToolExe>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <OutputPath>bin\Release\</OutputPath>
+    <IntermediateOutputPath>obj\Release\</IntermediateOutputPath>
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <NoStdLib>true</NoStdLib>
+    <DefineConstants>TRACE</DefineConstants>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="mscorlib">
+      <HintPath>C:\Windows\Microsoft.NET\Framework\v2.0.50727\mscorlib.dll</HintPath>
+    </Reference>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Data" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Xml" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System.Data.SQLite">
+      <HintPath>..\win7_deps\System.Data.SQLite.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="DocumentFormat.OpenXml">
+      <HintPath>..\win7_deps\DocumentFormat.OpenXml.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="ICSharpCode.SharpZipLib">
+      <HintPath>..\win7_deps\ICSharpCode.SharpZipLib.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="PdfSharp">
+      <HintPath>..\win7_deps\PdfSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="PdfSharp.Charting">
+      <HintPath>..\win7_deps\PdfSharp.Charting.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="MigraDoc.DocumentObjectModel">
+      <HintPath>..\win7_deps\MigraDoc.DocumentObjectModel.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="MigraDoc.Rendering">
+      <HintPath>..\win7_deps\MigraDoc.Rendering.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="MigraDoc.RtfRendering">
+      <HintPath>..\win7_deps\MigraDoc.RtfRendering.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="**\*.cs" Exclude="bin\**\*;obj\**\*" />
+    <Compile Include="..\共享\ExamCode.cs" />
+    <Compile Include="..\共享\AnswerDigest.cs" />
+    <Compile Include="..\共享\CheatCatalog.cs" />
+    <Compile Include="..\共享\Xls.cs" />
+    <Compile Include="..\共享\Xlsx.cs" />
+    <Compile Include="..\共享\Win7Compat.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Native\x64\SQLite.Interop.dll">
+      <LogicalName>native.x64.SQLite.Interop.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Native\x86\SQLite.Interop.dll">
+      <LogicalName>native.x86.SQLite.Interop.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="www\app.js">
+      <LogicalName>www/app.js</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="www\archives.html">
+      <LogicalName>www/archives.html</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="www\archives.js">
+      <LogicalName>www/archives.js</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="www\icon-32.png">
+      <LogicalName>www/icon-32.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="www\icon-64.png">
+      <LogicalName>www/icon-64.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="www\index.html">
+      <LogicalName>www/index.html</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="www\style.css">
+      <LogicalName>www/style.css</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="App.config" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>
+

@@ -428,7 +428,7 @@ namespace ExamSystem.Server
             {
                 List<int> subs;
                 using (var c = Db.OpenMain()) subs = Folder.Descendants(c, folderId);
-                conds.Add(subs.Count > 0 ? "q.FolderId IN (" + string.Join(",", subs.ToArray()) + ")" : "q.FolderId=" + folderId);
+                conds.Add(subs.Count > 0 ? "q.FolderId IN (" + ExamSystem.Common.TextCompat.JoinInts(subs) + ")" : "q.FolderId=" + folderId);
             }
 
             var sql = @"SELECT q.Id,q.QType,q.DisplayName,q.Stem,q.OptionsJson,q.AnswerJson,q.Directory,q.Difficulty,
@@ -1342,7 +1342,7 @@ namespace ExamSystem.Server
 
         private static DateTime? ParseTime(string s)
         {
-            if (string.IsNullOrWhiteSpace(s)) return null;
+            if (ExamSystem.Common.TextCompat.IsBlank(s)) return null;
             DateTime t;
             var formats = new[] { "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-ddTHH:mm", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-dd" };
             foreach (var f in formats)
@@ -1387,7 +1387,8 @@ namespace ExamSystem.Server
         private static int RandomCodeSalt()
         {
             var bytes = new byte[4];
-            using (var rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(bytes);
+            var rng = System.Security.Cryptography.RandomNumberGenerator.Create();
+            rng.GetBytes(bytes);
             int salt = (int)(BitConverter.ToUInt32(bytes, 0) & (uint)ExamCode.SaltMax);
             return salt == 0 ? 1 : salt;   // 0 表示旧库未生成过盐，新盐从 1 开始
         }
@@ -2060,7 +2061,7 @@ namespace ExamSystem.Server
                 WHERE ss.SessionId=@p0 ORDER BY st.Code", id, "auto");
             var sess = Db.Query("SELECT PaperId,ReviewerText,ReviewerMediaId,COALESCE(AutoGradeObjective,1) AutoGradeObjective,COALESCE(MultiPartialScore,0) MultiPartialScore FROM Sessions WHERE Id=@p0", id);
             var reviewerText = sess.Count > 0 ? Db.Val<string>(sess[0], "ReviewerText") : null;
-            if (string.IsNullOrWhiteSpace(reviewerText)) reviewerText = "xxx";
+            if (ExamSystem.Common.TextCompat.IsBlank(reviewerText)) reviewerText = "xxx";
             Ok(ctx, new Dictionary<string, object>
             {
                 { "list", rows },

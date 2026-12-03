@@ -86,14 +86,14 @@ namespace ExamSystem.Client
             try
             {
                 var api = new ClientApi();
-                var conn = await Task.Run(() => api.Connect(code, stu, pwd, Guard.MachineName));
+                var conn = await TaskEx.Run(() => api.Connect(code, stu, pwd, Guard.MachineName));
 
                 // 本机是否留有旧缓存需要清除
-                var st = await Task.Run(() => api.GetState());
+                var st = await TaskEx.Run(() => api.GetState());
                 if (ClientApi.B(st, "needsClear"))
                 {
                     var removed = LocalCache.ClearAll();
-                    await Task.Run(() => api.ClearReceipt(true, "登录时执行清除，删除缓存 " + removed + " 个文件"));
+                    await TaskEx.Run(() => api.ClearReceipt(true, "登录时执行清除，删除缓存 " + removed + " 个文件"));
                 }
 
                 if (ClientApi.B(st, "submitted"))
@@ -112,19 +112,19 @@ namespace ExamSystem.Client
                 TxtLocalIp.Text = "本机 IP：" + Guard.LocalIPv4ForUrl(api.BaseUrl);
                 TxtPwd.Password = "";
                 UpdateLayout();
-                await Task.Delay(120);
-                var initialShot = await Task.Run(() => Guard.CaptureBase64("初始登录", api.StudentName, stu));
-                if (!string.IsNullOrWhiteSpace(initialShot))
+                await TaskEx.Delay(120);
+                var initialShot = await TaskEx.Run(() => Guard.CaptureBase64("初始登录", api.StudentName, stu));
+                if (!ExamSystem.Common.TextCompat.IsBlank(initialShot))
                 {
                     var initialLocal = SaveLoginShot(initialShot, "初始登录", 1);
                     for (int i = 0; i < 3; i++)
                     {
                         try
                         {
-                            await Task.Run(() => api.ReportLoginShot(initialShot, initialLocal ?? ""));
+                            await TaskEx.Run(() => api.ReportLoginShot(initialShot, initialLocal ?? ""));
                             break;
                         }
-                        catch { await Task.Delay(1000); }
+                        catch { await TaskEx.Delay(1000); }
                     }
                 }
 
@@ -134,9 +134,9 @@ namespace ExamSystem.Client
                     var anomalyShots = new List<object>();
                     for (int i = 1; i <= 2; i++)
                     {
-                        if (i > 1) await Task.Delay(400);
-                        var b64 = await Task.Run(() => Guard.CaptureBase64("登录异常", api.StudentName, stu));
-                        if (string.IsNullOrWhiteSpace(b64)) continue;
+                        if (i > 1) await TaskEx.Delay(400);
+                        var b64 = await TaskEx.Run(() => Guard.CaptureBase64("登录异常", api.StudentName, stu));
+                        if (ExamSystem.Common.TextCompat.IsBlank(b64)) continue;
                         anomalyShots.Add(new Dictionary<string, object>
                         {
                             { "base64", b64 },
@@ -145,8 +145,8 @@ namespace ExamSystem.Client
                     }
                     for (int i = 0; i < 3 && anomalyShots.Count > 0; i++)
                     {
-                        try { await Task.Run(() => api.ReportLoginAnomalyShots(behaviorId, anomalyShots)); break; }
-                        catch { await Task.Delay(1000); }
+                        try { await TaskEx.Run(() => api.ReportLoginAnomalyShots(behaviorId, anomalyShots)); break; }
+                        catch { await TaskEx.Delay(1000); }
                     }
                 }
 
@@ -177,10 +177,10 @@ namespace ExamSystem.Client
         {
             try
             {
-                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                var dir = ExamSystem.Common.PathCompat.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "ExamSystem", "登录截图", DateTime.Now.ToString("yyyyMMdd"), kind);
                 Directory.CreateDirectory(dir);
-                var file = Path.Combine(dir, DateTime.Now.ToString("HHmmssfff") + "_" + seq + ".png");
+                var file = ExamSystem.Common.PathCompat.Combine(dir, DateTime.Now.ToString("HHmmssfff") + "_" + seq + ".png");
                 File.WriteAllBytes(file, Convert.FromBase64String(base64));
                 return file;
             }

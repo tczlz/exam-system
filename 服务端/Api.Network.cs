@@ -150,7 +150,7 @@ namespace ExamSystem.Server
                             { "type", ni.NetworkInterfaceType.ToString() },
                             { "status", ni.OperationalStatus.ToString() },
                             { "ip", ip },
-                            { "prefixLength", ua.PrefixLength },
+                            { "prefixLength", ExamSystem.Common.NetworkCompat.PrefixLength(ua) },
                             { "gateway", gateways.Length > 0 ? string.Join(", ", gateways) : "" },
                             { "isVirtual", virtualAdapter },
                             { "isUp", up },

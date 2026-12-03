@@ -93,7 +93,7 @@ namespace ExamSystem.Client
             UpdateNet(true);
             try
             {
-                var st = await Task.Run(() => _api.GetState());
+                var st = await TaskEx.Run(() => _api.GetState());
                 ApplyCheatMonitorState(st);
                 if (ClientApi.B(st, "locked") && ApplyViolationLock(st))
                 {
@@ -126,13 +126,13 @@ namespace ExamSystem.Client
         {
             try
             {
-                var st = await Task.Run(() => _api.GetState());
+                var st = await TaskEx.Run(() => _api.GetState());
                 var status = ClientApi.S(st, "status");
                 ApplyCheatMonitorState(st);
                 if (ClientApi.B(st, "needsClear"))
                 {
                     var removed = LocalCache.ClearAll();
-                    try { await Task.Run(() => _api.ClearReceipt(true, "考试端收到清除指令，删除缓存 " + removed + " 个文件")); } catch { }
+                    try { await TaskEx.Run(() => _api.ClearReceipt(true, "考试端收到清除指令，删除缓存 " + removed + " 个文件")); } catch { }
                 }
                 if (ClientApi.B(st, "locked") && ApplyViolationLock(st))
                 {
@@ -202,7 +202,7 @@ namespace ExamSystem.Client
         {
             try
             {
-                var st = await Task.Run(() => _api.GetState());
+                var st = await TaskEx.Run(() => _api.GetState());
                 ApplyCheatMonitorState(st);
                 if (ClientApi.B(st, "locked") && ApplyViolationLock(st))
                 {
@@ -234,7 +234,7 @@ namespace ExamSystem.Client
         {
             try
             {
-                var paper = await Task.Run(() => _api.GetPaper());
+                var paper = await TaskEx.Run(() => _api.GetPaper());
                 _questions = ClientApi.ListOf(paper, "questions");
                 _remaining = ClientApi.I(paper, "remaining", -1);
 
@@ -608,7 +608,7 @@ namespace ExamSystem.Client
         {
             try
             {
-                var bytes = await Task.Run(() => _api.DownloadMedia(mediaId));
+                var bytes = await TaskEx.Run(() => _api.DownloadMedia(mediaId));
                 var bmp = new BitmapImage();
                 bmp.BeginInit();
                 bmp.CacheOption = BitmapCacheOption.OnLoad;
@@ -839,9 +839,9 @@ namespace ExamSystem.Client
             var keys = ClientApi.Arr(a, "keys");
             if (keys.Count > 0) return true;
             var blanks = ClientApi.Arr(a, "blanks");
-            if (blanks.Any(b => !string.IsNullOrWhiteSpace(Convert.ToString(b)))) return true;
+            if (blanks.Any(b => !ExamSystem.Common.TextCompat.IsBlank(Convert.ToString(b)))) return true;
             var text = ClientApi.S(a, "text");
-            if (!string.IsNullOrWhiteSpace(text)) return true;
+            if (!ExamSystem.Common.TextCompat.IsBlank(text)) return true;
             return ClientApi.Arr(a, "images").Count > 0;
         }
 
@@ -864,7 +864,7 @@ namespace ExamSystem.Client
                     var text = AnswerTextOf(ans);
                     try
                     {
-                        await Task.Run(() => _api.SaveAnswer(qid, ans, text));
+                        await TaskEx.Run(() => _api.SaveAnswer(qid, ans, text));
                     }
                     catch (Exception)
                     {
@@ -902,9 +902,9 @@ namespace ExamSystem.Client
         {
             if (a == null) return "";
             var keys = ClientApi.Arr(a, "keys");
-            if (keys.Count > 0) return string.Join("|", keys.Select(Convert.ToString));
+            if (keys.Count > 0) return string.Join("|", keys.Select(Convert.ToString).ToArray());
             var blanks = ClientApi.Arr(a, "blanks");
-            if (blanks.Count > 0) return string.Join("|", blanks.Select(Convert.ToString));
+            if (blanks.Count > 0) return string.Join("|", blanks.Select(Convert.ToString).ToArray());
             return ClientApi.S(a, "text");
         }
 
@@ -930,7 +930,7 @@ namespace ExamSystem.Client
             while (_violations.Count > 0) batch.Add(_violations.Dequeue());
             try
             {
-                await Task.Run(() => _api.Heartbeat(batch));
+                await TaskEx.Run(() => _api.Heartbeat(batch));
                 UpdateNet(true);
                 if (_dirty.Count > 0) FlushAsync();
             }
@@ -1089,11 +1089,11 @@ namespace ExamSystem.Client
             _scanning = true;
             try
             {
-                var hits = await Task.Run(() => ActivityMonitor.Detect());
+                var hits = await TaskEx.Run(() => ActivityMonitor.Detect());
                 if (!_monitorEnabled || !_loaded || _submitted || _paused || _locked || _capturing) return;
                 foreach (var hit in hits)
                 {
-                    if (string.IsNullOrWhiteSpace(hit.Signature)) continue;
+                    if (ExamSystem.Common.TextCompat.IsBlank(hit.Signature)) continue;
                     if (!CheatCatalog.IsEnabled(_cheatOptions, hit.Type)) continue;
                     if (!_reportedActivities.Add(hit.Signature)) continue;
                     StartViolationCapture(hit.Type, hit.Detail);
@@ -1143,14 +1143,14 @@ namespace ExamSystem.Client
             {
                 for (int i = 1; i <= 4; i++)
                 {
-                    if (i > 1) await Task.Delay(15000);
+                    if (i > 1) await TaskEx.Delay(15000);
                     if (_submitted) break;
                     if (!_monitorEnabled) return;
                     string b64 = null;
-                    try { b64 = await Task.Run(() => Guard.CaptureBase64(type, _api.StudentName, _api.StudentCode)); }
+                    try { b64 = await TaskEx.Run(() => Guard.CaptureBase64(type, _api.StudentName, _api.StudentCode)); }
                     catch { }
                     if (i == 1) LockForViolation();
-                    if (string.IsNullOrWhiteSpace(b64)) continue;
+                    if (ExamSystem.Common.TextCompat.IsBlank(b64)) continue;
                     var local = SaveLocalShot(b64, type, i);
                     shots.Add(new Dictionary<string, object>
                     {
@@ -1166,11 +1166,11 @@ namespace ExamSystem.Client
                 {
                     try
                     {
-                        var res = await Task.Run(() => _api.ReportViolationBatch(type, detail, shots));
+                        var res = await TaskEx.Run(() => _api.ReportViolationBatch(type, detail, shots));
                         last = null;
                         break;
                     }
-                    catch (Exception ex) { last = ex; await Task.Delay(2000); }
+                    catch (Exception ex) { last = ex; await TaskEx.Delay(2000); }
                 }
                 if (last != null) Dbg("异常记录上传失败: " + last.Message + "；截图已存本机");
             }
@@ -1183,10 +1183,10 @@ namespace ExamSystem.Client
             {
                 var safeType = type.Replace("\\", "_").Replace("/", "_").Replace(":", "_").Replace("*", "_")
                     .Replace("?", "_").Replace("\"", "_").Replace("<", "_").Replace(">", "_").Replace("|", "_");
-                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                var dir = ExamSystem.Common.PathCompat.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "ExamSystem", "违规截图", _api.SessionId.ToString(), _api.StudentCode, safeType);
                 Directory.CreateDirectory(dir);
-                var file = Path.Combine(dir, DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + seq + ".png");
+                var file = ExamSystem.Common.PathCompat.Combine(dir, DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + seq + ".png");
                 File.WriteAllBytes(file, Convert.FromBase64String(base64));
                 return file;
             }
@@ -1196,7 +1196,7 @@ namespace ExamSystem.Client
         private bool ApplyViolationLock(Dictionary<string, object> st)
         {
             var reason = ClientApi.S(st, "lockReason");
-            if (string.IsNullOrWhiteSpace(reason)) return false;
+            if (ExamSystem.Common.TextCompat.IsBlank(reason)) return false;
             if (_locked) return true;
             _locked = true;
             _tick.Stop();
@@ -1210,18 +1210,18 @@ namespace ExamSystem.Client
         {
             if (!_locked) return;
             var pwd = PwdUnlock.Password;
-            if (string.IsNullOrWhiteSpace(pwd))
+            if (ExamSystem.Common.TextCompat.IsBlank(pwd))
             {
                 MessageBox.Show("请输入服务器登录密码。", "解锁", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             try
             {
-                await Task.Run(() => _api.Unlock(pwd));
+                await TaskEx.Run(() => _api.Unlock(pwd));
                 PwdUnlock.Password = "";
                 _locked = false;
                 UnlockPanel.Visibility = Visibility.Collapsed;
-                var st = await Task.Run(() => _api.GetState());
+                var st = await TaskEx.Run(() => _api.GetState());
                 if (ClientApi.B(st, "locked") && ApplyViolationLock(st))
                 {
                     return;
@@ -1298,7 +1298,7 @@ namespace ExamSystem.Client
             TxtStatus.Text = auto ? "时间到，正在提交…" : "正在提交…";
 
             FlushAsync();
-            await Task.Delay(400);
+            await TaskEx.Delay(400);
 
             int answered = _answers.Values.Count(HasAnswer);
             var items = new List<KeyValuePair<int, string>>();
@@ -1313,13 +1313,13 @@ namespace ExamSystem.Client
             {
                 try
                 {
-                    var result = await Task.Run(() => _api.Submit(answered, digest));
+                    var result = await TaskEx.Run(() => _api.Submit(answered, digest));
                     bool archived = ClientApi.B(result, "archived");
                     if (archived)
                     {
                         // 服务端已把本生数据归档，才清除本机作答缓存；违规截图等证据不删除。
                         var removed = LocalCache.ClearAll();
-                        try { await Task.Run(() => _api.ClearReceipt(true, "交卷归档后清除缓存 " + removed + " 个文件")); } catch { }
+                        try { await TaskEx.Run(() => _api.ClearReceipt(true, "交卷归档后清除缓存 " + removed + " 个文件")); } catch { }
                         MessageBox.Show("交卷成功，考试数据已归档。\n请带好随身物品离开考场。", "交卷完成", MessageBoxButton.OK, MessageBoxImage.Information);
                         Close();
                         return;
@@ -1334,7 +1334,7 @@ namespace ExamSystem.Client
                 catch (Exception ex)
                 {
                     if (ex.Message.Contains("考试已结束")) break;
-                    if (attempt < 2) { await Task.Delay(2000); continue; }
+                    if (attempt < 2) { await TaskEx.Delay(2000); continue; }
                     _submitted = false;
                     BtnSubmit.IsEnabled = true;
                     _tick.Start();
@@ -1376,7 +1376,7 @@ namespace ExamSystem.Client
         private async Task UploadAnswerImageAsync(int qid, byte[] bytes, string ext, string name)
         {
             TxtStatus.Text = "正在上传图片…";
-            var res = await Task.Run(() => _api.UploadAnswerImage(qid, bytes, ext, name));
+            var res = await TaskEx.Run(() => _api.UploadAnswerImage(qid, bytes, ext, name));
             var ans = _answers.ContainsKey(qid) ? _answers[qid] : new Dictionary<string, object>();
             var imgs = ClientApi.ListOf(ans, "images");
             var arr = new List<object>();
@@ -1447,7 +1447,7 @@ namespace ExamSystem.Client
         {
             try
             {
-                await Task.Run(() => _api.ReportViolationBatch("中途退出",
+                await TaskEx.Run(() => _api.ReportViolationBatch("中途退出",
                     "考生关闭考试窗口 " + DateTime.Now.ToString("HH:mm:ss"), new List<object>()));
             }
             catch { /* 网络异常时以服务端心跳和本地日志为准 */ }
