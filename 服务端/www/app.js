@@ -1201,7 +1201,7 @@ async function loadStudents() {
   const rows = (d.list || []).map(s => `<tr>
     <td><input type="checkbox" class="stu-chk" data-id="${s.Id}"></td>
     <td>${esc(s.Code)}</td><td>${esc(s.Name)}</td><td>${esc(s.Major || '—')}</td>
-    <td>${esc(s.SysClass || '未分班')}</td><td class="hint">${esc(s.ClassName || '—')}</td>
+    <td>${esc(s.SysClass || s.ClassName || '未分班')}</td>
     <td>${esc(s.Pwd)}</td>
     <td>${s.Status === 'deleted' ? '<span class="badge danger">已删除</span>' : '<span class="badge ok">在册</span>'}</td>
     <td>${s.Status === 'deleted'
@@ -1211,7 +1211,7 @@ async function loadStudents() {
          <button class="btn mini danger" onclick="delStudent([${s.Id}])">删除</button>`}</td></tr>`).join('');
 
   $('#stu-list').innerHTML = rows
-    ? `<table><thead><tr><th style="width:34px"></th><th>学号</th><th>姓名</th><th>专业</th><th>系统班级</th><th>原表班级</th><th>密码</th><th>状态</th><th style="width:150px"></th></tr></thead><tbody>${rows}</tbody></table>`
+    ? `<table><thead><tr><th style="width:34px"></th><th>学号</th><th>姓名</th><th>专业</th><th>班级</th><th>密码</th><th>状态</th><th style="width:150px"></th></tr></thead><tbody>${rows}</tbody></table>`
     : (STU_TRASH ? '<div class="empty">回收站里没有考生</div>'
       : (STU_KEYWORD ? '<div class="empty">没有匹配的考生</div>' : '<div class="empty">暂无考生</div>'));
 
@@ -1315,7 +1315,7 @@ function newStudentForm() {
       <div class="field"><label>学号</label><input id="ns-code" placeholder="必填"></div>
       <div class="field"><label>姓名</label><input id="ns-name" placeholder="必填"></div>
       <div class="field"><label>专业</label><input id="ns-major" placeholder="选填"></div>
-      <div class="field"><label>系统班级</label><select id="ns-class">${classOptions(defaultClass)}</select></div>
+      <div class="field"><label>班级</label><select id="ns-class">${classOptions(defaultClass)}</select></div>
       <div class="field" style="grid-column:1/-1"><label>登录密码</label><input id="ns-pwd" placeholder="留空则使用学号作为密码"></div>
     </div>
     <div style="text-align:right;margin-top:16px"><button class="btn" onclick="closeModal()">取消</button>
@@ -1349,9 +1349,8 @@ async function editStudent(id) {
       <div class="field"><label>学号</label><input id="st-code" value="${esc(s.Code)}"></div>
       <div class="field"><label>姓名</label><input id="st-name" value="${esc(s.Name)}"></div>
       <div class="field"><label>专业</label><input id="st-major" value="${esc(s.Major || '')}"></div>
-      <div class="field"><label>系统班级</label><select id="st-class">${classOptions(s.ClassId)}</select></div>
-      <div class="field"><label>原表班级（导入信息）</label><input id="st-importclass" value="${esc(s.ClassName || '')}"></div>
-      <div class="field"><label>登录密码</label><input id="st-pwd" value="${esc(s.Pwd)}"></div>
+      <div class="field"><label>班级</label><select id="st-class">${classOptions(s.ClassId)}</select></div>
+      <div class="field" style="grid-column:1/-1"><label>登录密码</label><input id="st-pwd" value="${esc(s.Pwd)}"></div>
     </div>
     <div style="text-align:right;margin-top:16px"><button class="btn" onclick="closeModal()">取消</button>
     <button class="btn primary" onclick="saveStudent(${id})">保存</button></div>`);
@@ -1360,7 +1359,7 @@ async function saveStudent(id) {
   try {
     await api('/api/student/update', {
       id, code: $('#st-code').value.trim(), name: $('#st-name').value.trim(),
-      major: $('#st-major').value.trim(), className: $('#st-importclass').value.trim(),
+      major: $('#st-major').value.trim(),
       classId: Number($('#st-class').value), pwd: $('#st-pwd').value.trim()
     });
     closeModal(); toast('已保存'); await refreshStudentPage();
@@ -1383,13 +1382,12 @@ async function doTransfer() {
 
 /* ---------- 考生导入 ---------- */
 function importStudentForm() {
-  showModal('导入考生', `<div class="hint" style="margin-bottom:10px">模板列：序号 / 学号 / 姓名 / 专业 / 班级 / 密码。考生归入所选班级。</div>
-    <div class="field"><label>导入到班级</label><select id="im-class">${classOptions(CUR_CLASS !== 'all' && CUR_CLASS !== 'unassigned' ? Number(CUR_CLASS) : 0)}</select></div>
+  showModal('导入考生', `<div class="hint" style="margin-bottom:10px">模板列：序号 / 学号 / 姓名 / 专业 / 班级 / 密码。Excel 中的“班级”会直接作为考生所在班级，不存在时自动创建；未填班级的考生归入“未分班”。</div>
     <div style="text-align:right;margin-top:16px"><button class="btn" onclick="closeModal()">取消</button>
     <button class="btn primary" onclick="pickImportFile()">选择 Excel 文件</button></div>`);
 }
 function pickImportFile() {
-  IMPORT_CLASS_ID = Number($('#im-class').value);
+  IMPORT_CLASS_ID = 0;
   closeModal();
   $('#stu-file').value = '';
   $('#stu-file').click();
@@ -1417,14 +1415,16 @@ async function doImportStudents(e) {
     const base64 = await readFileBase64(file);
     const d = await api('/api/student/importfile', { filename: file.name, base64, classId: IMPORT_CLASS_ID });
     const rows = (d.rows || []).map(r => `<tr><td>${r.row}</td><td>${esc(r.code)}</td><td>${esc(r.name)}</td>
+      <td>${esc(r.className || '未分班')}</td>
       <td>${r.status === 'added' ? '<span class="badge ok">新增</span>' : (r.status === 'updated' ? '<span class="badge ok">已更新</span>' : '<span class="badge danger">失败</span>')}</td>
       <td class="wrap">${esc(r.msg || '')}</td></tr>`).join('');
     showModal('考生导入结果', `<div class="import-sum">
       <div class="stat"><div class="k">数据行</div><div class="v">${d.total}</div></div>
       <div class="stat"><div class="k">新增</div><div class="v">${d.added}</div></div>
       <div class="stat"><div class="k">更新</div><div class="v">${d.updated}</div></div>
+      <div class="stat"><div class="k">新建班级</div><div class="v">${d.classesCreated || 0}</div></div>
       <div class="stat"><div class="k">失败</div><div class="v">${d.failed}</div></div>
-    </div>` + (rows ? `<table><thead><tr><th>行号</th><th>学号</th><th>姓名</th><th>结果</th><th>说明</th></tr></thead><tbody>${rows}</tbody></table>` : ''));
+    </div>` + (rows ? `<table><thead><tr><th>行号</th><th>学号</th><th>姓名</th><th>班级</th><th>结果</th><th>说明</th></tr></thead><tbody>${rows}</tbody></table>` : ''));
     await refreshStudentPage();
   } catch (err) { toast(err.message, 3500); }
 }

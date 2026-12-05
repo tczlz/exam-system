@@ -775,7 +775,8 @@ namespace ExamSystem.Server
                 FROM PaperItems pi JOIN Questions q ON q.Id=pi.QuestionId WHERE pi.PaperId=@p0 ORDER BY pi.Seq", id);
             foreach (var it in items)
             {
-                it["options"] = Conv.Obj(Db.Val<string>(it, "OptionsJson"))["list"] ?? (object)new List<object>();
+                var optObj = Conv.Obj(Db.Val<string>(it, "OptionsJson"));
+                it["options"] = optObj.ContainsKey("list") ? (optObj["list"] ?? (object)new List<object>()) : (object)new List<object>();
                 it["answer"] = Conv.Obj(Db.Val<string>(it, "AnswerJson"));
                 it.Remove("OptionsJson"); it.Remove("AnswerJson");
             }
@@ -2135,7 +2136,8 @@ namespace ExamSystem.Server
         {
             int sessionId = Qi(ctx, "sessionId");
             string code = Qs(ctx, "code");
-            var stu = Db.Query("SELECT Id,Code,Name,ClassName FROM Students WHERE Code=@p0", code);
+            var stu = Db.Query(@"SELECT st.Id,st.Code,st.Name,COALESCE(cl.Name,st.ClassName) ClassName
+                FROM Students st LEFT JOIN Classes cl ON cl.Id=st.ClassId WHERE st.Code=@p0", code);
             if (stu.Count == 0) { Fail(ctx, "考生不存在"); return; }
             int studentId = Db.Val<int>(stu[0], "Id");
 
@@ -2157,7 +2159,8 @@ namespace ExamSystem.Server
                 item["type"] = Db.Val<string>(sn, "QType");
                 item["display"] = Db.Val<string>(sn, "DisplayName");
                 item["stem"] = Db.Val<string>(sn, "Stem");
-                item["options"] = Conv.Obj(Db.Val<string>(sn, "OptionsJson"))["list"] ?? (object)new List<object>();
+                var optObj = Conv.Obj(Db.Val<string>(sn, "OptionsJson"));
+                item["options"] = optObj.ContainsKey("list") ? (optObj["list"] ?? (object)new List<object>()) : (object)new List<object>();
                 item["standard"] = Conv.Obj(Db.Val<string>(sn, "AnswerJson"));
                 item["fullScore"] = Scorer.Round1(Db.Val<decimal>(sn, "Score"));
                 item["answer"] = ansMap.ContainsKey(qid) ? ansMap[qid] : new Dictionary<string, object>();

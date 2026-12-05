@@ -226,7 +226,8 @@ namespace ExamSystem.Server
 
         private static Dictionary<string, object> BuildArchive(int sessionId, int studentId, string phase)
         {
-            var stu = Db.Query("SELECT Code,Name,ClassName FROM Students WHERE Id=@p0", studentId);
+            var stu = Db.Query(@"SELECT st.Code,st.Name,COALESCE(cl.Name,st.ClassName) ClassName
+                FROM Students st LEFT JOIN Classes cl ON cl.Id=st.ClassId WHERE st.Id=@p0", studentId);
             if (stu.Count == 0) return new Dictionary<string, object> { { "ok", false }, { "msg", "考生不存在" } };
             var code = Db.Val<string>(stu[0], "Code");
             var name = Db.Val<string>(stu[0], "Name");
@@ -280,7 +281,8 @@ namespace ExamSystem.Server
                 var type = Db.Val<string>(sn, "QType");
                 var display = Db.Val<string>(sn, "DisplayName");
                 decimal full = Db.Val<decimal>(sn, "Score");
-                var opts = Conv.Items(Conv.Obj(Db.Val<string>(sn, "OptionsJson"))["list"]);
+                var optObj = Conv.Obj(Db.Val<string>(sn, "OptionsJson"));
+                var opts = Conv.Items(optObj.ContainsKey("list") ? optObj["list"] : null);
                 var std = Conv.Obj(Db.Val<string>(sn, "AnswerJson"));
 
                 // 标准卷

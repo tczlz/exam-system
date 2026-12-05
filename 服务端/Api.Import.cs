@@ -42,7 +42,7 @@ namespace ExamSystem.Server
             if (fileExt != ".xls" && fileExt != ".xlsx") { Fail(ctx, "请使用 .xls / .xlsx 格式的题库导入模板"); return; }
 
             byte[] bytes;
-            try { bytes = Convert.FromBase64String(b64); }
+            try { bytes = DecodeBase64(b64); }
             catch { Fail(ctx, "文件内容不是合法的 Base64 数据"); return; }
             if (bytes.Length < 512) { Fail(ctx, "文件为空或已损坏"); return; }
             if (fileExt == ".xls" && !(bytes[0] == 0xD0 && bytes[1] == 0xCF)) { Fail(ctx, "该文件不是 Excel 97-2003(.xls) 格式的模板文件"); return; }
@@ -330,6 +330,8 @@ namespace ExamSystem.Server
                         var aText = CellText(cells, "选项A");
                         var reference = aText;
                         if (reference.Length == 0 && anscell.Length > 1) reference = anscell;
+                        // 主观题没有选项，也写入空列表，保持与手工建题的数据结构一致
+                        q["optionsJson"] = Conv.ToJson(new Dictionary<string, object> { { "list", new List<object>() } });
                         q["answerJson"] = Conv.ToJson(new Dictionary<string, object> { { "reference", reference } });
                         q["score"] = 10m;
                         mapped = type;

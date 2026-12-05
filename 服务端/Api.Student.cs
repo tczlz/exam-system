@@ -86,6 +86,7 @@ namespace ExamSystem.Server
             var dup = Db.Query("SELECT COUNT(1) n FROM Classes WHERE Name=@p0 AND Id<>@p1 AND Status<>'deleted'", name, id);
             if (Convert.ToInt32(dup[0]["n"]) > 0) { Fail(ctx, "已存在同名班级"); return; }
             Db.ExecBoth("UPDATE Classes SET Name=@p0, Note=@p1 WHERE Id=@p2", name, Conv.Get<string>(b, "note", null), id);
+            Db.ExecBoth("UPDATE Students SET ClassName=@p0 WHERE ClassId=@p1", name, id);
             Db.Log("修改班级 " + name);
             Ok(ctx, null);
         }
@@ -187,7 +188,7 @@ namespace ExamSystem.Server
             else if (classId > 0) conds.Add("s.ClassId=" + classId);
             if (keyword.Length > 0)
             {
-                conds.Add("(s.Code LIKE @p0 OR s.Name LIKE @p0 OR IFNULL(s.Major,'') LIKE @p0 OR IFNULL(s.ClassName,'') LIKE @p0 OR IFNULL(c.Name,'') LIKE @p0)");
+                conds.Add("(s.Code LIKE @p0 OR s.Name LIKE @p0 OR IFNULL(s.Major,'') LIKE @p0 OR IFNULL(c.Name,'') LIKE @p0)");
                 args.Add("%" + keyword + "%");
             }
 
@@ -239,10 +240,18 @@ namespace ExamSystem.Server
             var dup = Db.Query("SELECT COUNT(1) n FROM Students WHERE Code=@p0 AND Id<>@p1", code, id);
             if (Convert.ToInt32(dup[0]["n"]) > 0) { Fail(ctx, "该学号已被其他考生占用"); return; }
             int classId = Conv.Get<int>(b, "classId", 0);
+            string className = null;
+            if (classId > 0)
+            {
+                var classes = Db.Query("SELECT Name,Status FROM Classes WHERE Id=@p0", classId);
+                if (classes.Count == 0) { Fail(ctx, "所选班级不存在"); return; }
+                if (Db.Val<string>(classes[0], "Status") == "deleted") { Fail(ctx, "所选班级已删除，不能选择"); return; }
+                className = Db.Val<string>(classes[0], "Name");
+            }
             var pwd = Conv.Get<string>(b, "pwd", "");
             if (pwd.Length == 0) pwd = code;
             Db.ExecBoth("UPDATE Students SET Code=@p0, Name=@p1, Major=@p2, ClassName=@p3, ClassId=@p4, Pwd=@p5 WHERE Id=@p6",
-                code, name, Conv.Get<string>(b, "major", null), Conv.Get<string>(b, "className", null),
+                code, name, Conv.Get<string>(b, "major", null), className,
                 classId > 0 ? (object)classId : DBNull.Value, pwd, id);
             Db.Log("修改考生 " + code);
             Ok(ctx, null);
@@ -325,16 +334,20 @@ namespace ExamSystem.Server
             var ids = IDS(b);
             if (ids.Count == 0) { Fail(ctx, "请选择要转移的考生"); return; }
             int classId = Conv.Get<int>(b, "classId", 0);   // 0 表示转到“未分班”
+            string className = null;
             if (classId > 0)
             {
-                var cls = Db.Query("SELECT Id,Status FROM Classes WHERE Id=@p0", classId);
+                var cls = Db.Query("SELECT Id,Name,Status FROM Classes WHERE Id=@p0", classId);
                 if (cls.Count == 0) { Fail(ctx, "目标班级不存在"); return; }
                 if (Db.Val<string>(cls[0], "Status") == "deleted") { Fail(ctx, "目标班级已删除，不能转入"); return; }
+                className = Db.Val<string>(cls[0], "Name");
             }
             using (var c = Db.OpenMain())
             {
                 foreach (var id in ids)
-                    Db.Exec(c, "UPDATE Students SET ClassId=@p0 WHERE Id=@p1", classId > 0 ? (object)classId : DBNull.Value, id);
+                    Db.Exec(c, "UPDATE Students SET ClassId=@p0, ClassName=@p1 WHERE Id=@p2",
+                        classId > 0 ? (object)classId : DBNull.Value,
+                        classId > 0 ? (object)className : DBNull.Value, id);
                 Db.Log("转移考生 " + ids.Count + " 人到班级 " + (classId > 0 ? classId.ToString() : "未分班"));
             }
             Ok(ctx, new Dictionary<string, object> { { "moved", ids.Count } });
@@ -384,6 +397,36 @@ namespace ExamSystem.Server
             return d;
         }
 
+        /// <summary>兼容浏览器的 data URL、URL 编码、URL-safe Base64 和缺失的结尾填充。</summary>
+        private static byte[] DecodeBase64(string raw)
+        {
+            var s = (raw ?? "").Trim();
+            if (s.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                var comma = s.IndexOf(',');
+                if (comma < 0) throw new InvalidDataException("data URL 缺少内容");
+                s = s.Substring(comma + 1);
+            }
+            if (s.IndexOf('%') >= 0) s = Uri.UnescapeDataString(s);
+            s = s.Replace('-', '+').Replace('_', '/');
+            var lines = s.Replace("\r", "").Replace("\n", "").Replace("\t", "");
+
+            // 依次尝试：保留空格（Convert 会忽略空白）、把空格当被表单编码吞掉的“+”、去掉全部空格。
+            foreach (var candidate in new[] { lines, lines.Replace(' ', '+'), lines.Replace(" ", "") })
+            {
+                if (candidate.Length == 0) continue;
+                var padded = candidate;
+                switch (padded.Length % 4)
+                {
+                    case 2: padded += "=="; break;
+                    case 3: padded += "="; break;
+                }
+                try { return Convert.FromBase64String(padded); }
+                catch (FormatException) { }
+            }
+            throw new FormatException("不是合法的 Base64 数据");
+        }
+
         public static void StudentImportFile(HttpListenerContext ctx)
         {
             var b = Body(ctx);
@@ -393,17 +436,25 @@ namespace ExamSystem.Server
             var ext = Path.GetExtension(name ?? "").ToLowerInvariant();
             if (ext != ".xlsx" && ext != ".xls") { Fail(ctx, "请使用 .xlsx 或 .xls 格式的考生信息模板"); return; }
 
-            int classId = Conv.Get<int>(b, "classId", 0);
-            if (classId > 0)
+            // 兼容旧客户端：Excel 未填班级时，可回退到请求里指定的班级；新版不再使用该参数。
+            int fallbackClassId = Conv.Get<int>(b, "classId", 0);
+            string fallbackClassName = null;
+            if (fallbackClassId > 0)
             {
-                var cls = Db.Query("SELECT Id,Status FROM Classes WHERE Id=@p0", classId);
+                var cls = Db.Query("SELECT Id,Name,Status FROM Classes WHERE Id=@p0", fallbackClassId);
                 if (cls.Count == 0) { Fail(ctx, "目标班级不存在"); return; }
                 if (Db.Val<string>(cls[0], "Status") == "deleted") { Fail(ctx, "目标班级已删除，不能导入"); return; }
+                fallbackClassName = Db.Val<string>(cls[0], "Name");
             }
 
             byte[] bytes;
-            try { bytes = Convert.FromBase64String(b64); }
-            catch { Fail(ctx, "文件内容不是合法的 Base64 数据"); return; }
+            try { bytes = DecodeBase64(b64); }
+            catch (Exception ex)
+            {
+                Db.Log("考生名单 Base64 解码失败，长度=" + (b64 ?? "").Length + "，原因=" + ex.Message);
+                Fail(ctx, "文件内容不是合法的 Base64 数据");
+                return;
+            }
             if (bytes.Length < 512) { Fail(ctx, "文件为空或已损坏"); return; }
 
             List<XlsSheet> sheets;
@@ -420,11 +471,37 @@ namespace ExamSystem.Server
             }
 
             var rows = new List<Dictionary<string, object>>();
-            int added = 0, updated = 0, failed = 0;
+            int added = 0, updated = 0, failed = 0, createdClasses = 0;
             var seenCodes = new Dictionary<string, int>();
 
             using (var c = Db.OpenMain())
             {
+                var classIds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                var classNames = new Dictionary<int, string>();
+
+                // Excel 的“班级”就是系统班级：已存在则直接使用，不存在则自动创建。
+                Func<string, int> resolveClass = importClass =>
+                {
+                    int id;
+                    if (classIds.TryGetValue(importClass, out id)) return id;
+                    var found = Db.Query(c, @"SELECT Id,Name FROM Classes
+                        WHERE Name=@p0 AND Status<>'deleted'
+                        ORDER BY CASE Status WHEN 'active' THEN 0 ELSE 1 END, Id LIMIT 1", importClass);
+                    if (found.Count > 0)
+                    {
+                        id = Db.Val<int>(found[0], "Id");
+                        classIds[importClass] = id;
+                        classNames[id] = Db.Val<string>(found[0], "Name");
+                        return id;
+                    }
+                    Db.Exec(c, "INSERT INTO Classes(Name,Note,Status) VALUES(@p0,@p1,'active')", importClass, "Excel导入自动创建");
+                    id = Convert.ToInt32(Db.Query(c, "SELECT last_insert_rowid() Id")[0]["Id"]);
+                    classIds[importClass] = id;
+                    classNames[id] = importClass;
+                    createdClasses++;
+                    return id;
+                };
+
                 for (int r = header.Row + 1; r <= sheet.MaxRow; r++)
                 {
                     var cells = StudentRow(sheet, r, header);
@@ -446,25 +523,54 @@ namespace ExamSystem.Server
                     seenCodes[code] = r + 1;
 
                     var major = CellText(cells, "专业");
-                    var importClass = CellText(cells, "班级");   // 模板里的“班级”仅作原表信息保存，不参与系统分班
+                    var importClass = CellText(cells, "班级");
                     var pwd = CellText(cells, "登录密码");
                     if (pwd.Length == 0) pwd = code;
+
+                    int targetClassId = 0;
+                    string targetClassName = null;
+                    if (importClass.Length > 0)
+                    {
+                        if (importClass.Length > 50)
+                        {
+                            res["status"] = "failed"; res["msg"] = "班级名称过长（最多 50 字）"; failed++; rows.Add(res); continue;
+                        }
+                        try
+                        {
+                            targetClassId = resolveClass(importClass);
+                            targetClassName = classNames[targetClassId];
+                        }
+                        catch (Exception ex)
+                        {
+                            res["status"] = "failed"; res["msg"] = "创建班级失败：" + ex.Message; failed++; rows.Add(res); continue;
+                        }
+                    }
+                    else if (fallbackClassId > 0)
+                    {
+                        targetClassId = fallbackClassId;
+                        targetClassName = fallbackClassName;
+                    }
+                    res["className"] = targetClassName ?? "";
+                    res["classId"] = targetClassId;
 
                     try
                     {
                         var exists = Db.Query(c, "SELECT COUNT(1) n FROM Students WHERE Code=@p0", code)[0]["n"];
                         if (Convert.ToInt32(exists) > 0)
                         {
-                            Db.Exec(c, @"UPDATE Students SET Name=@p0, Major=@p1, ClassName=@p2, Pwd=@p3,
-                                         ClassId=COALESCE(@p4,ClassId), Status='active', DeletedAt=NULL WHERE Code=@p5",
-                                sname, major, importClass, pwd, classId > 0 ? (object)classId : DBNull.Value, code);
+                            Db.Exec(c, @"UPDATE Students SET Name=@p0, Major=@p1,
+                                         ClassName=CASE WHEN @p2 IS NULL THEN ClassName ELSE @p2 END,
+                                         Pwd=@p3, ClassId=COALESCE(@p4,ClassId), Status='active', DeletedAt=NULL WHERE Code=@p5",
+                                sname, major, targetClassId > 0 ? (object)targetClassName : DBNull.Value,
+                                pwd, targetClassId > 0 ? (object)targetClassId : DBNull.Value, code);
                             res["status"] = "updated";
                             updated++;
                         }
                         else
                         {
                             Db.Exec(c, "INSERT INTO Students(Code,Name,Major,ClassName,ClassId,Pwd,Status) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,'active')",
-                                code, sname, major, importClass, classId > 0 ? (object)classId : DBNull.Value, pwd);
+                                code, sname, major, targetClassId > 0 ? (object)targetClassName : DBNull.Value,
+                                targetClassId > 0 ? (object)targetClassId : DBNull.Value, pwd);
                             res["status"] = "added";
                             added++;
                         }
@@ -477,12 +583,12 @@ namespace ExamSystem.Server
                 }
             }
 
-            Db.Log("考生名册导入 文件=" + name + " 班级=" + (classId > 0 ? classId.ToString() : "未分班")
-                + " 新增=" + added + " 更新=" + updated + " 失败=" + failed);
+            Db.Log("考生名册导入 文件=" + name + " 新增=" + added + " 更新=" + updated
+                + " 失败=" + failed + " 新建班级=" + createdClasses);
             Ok(ctx, new Dictionary<string, object>
             {
                 { "total", rows.Count }, { "added", added }, { "updated", updated }, { "failed", failed },
-                { "rows", rows }
+                { "classesCreated", createdClasses }, { "rows", rows }
             });
         }
 

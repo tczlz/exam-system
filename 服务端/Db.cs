@@ -31,6 +31,10 @@ namespace ExamSystem.Server
             catch (Exception ex) { Log("备份库小题数量迁移失败: " + ex.Message); }
             try { using (var c = OpenMain()) MigratePaperTypes(c); }
             catch (Exception ex) { Log("题型与试卷结构迁移失败: " + ex.Message); }
+            try { using (var c = OpenMain()) MigrateStudentClasses(c); }
+            catch (Exception ex) { Log("考生班级合并迁移失败: " + ex.Message); }
+            try { using (var c = OpenBak()) MigrateStudentClasses(c); }
+            catch (Exception ex) { Log("备份库考生班级合并迁移失败: " + ex.Message); }
             try { using (var c = OpenMain()) MigrateSessionPause(c); }
             catch (Exception ex) { Log("考试暂停字段迁移失败: " + ex.Message); }
             try { using (var c = OpenBak()) MigrateSessionPause(c); }
@@ -43,6 +47,36 @@ namespace ExamSystem.Server
             catch (Exception ex) { Log("自动归档字段迁移失败: " + ex.Message); }
             try { using (var c = OpenBak()) MigrateSessionArchive(c); }
             catch (Exception ex) { Log("备份库自动归档字段迁移失败: " + ex.Message); }
+        }
+
+        /// <summary>把旧版导入留下的“原表班级”合并为系统班级，避免出现两套班级字段</summary>
+        private static void MigrateStudentClasses(SQLiteConnection c)
+        {
+            var rows = Query(c, @"SELECT DISTINCT ClassName FROM Students
+                WHERE Status='active' AND ClassName IS NOT NULL AND TRIM(ClassName)<>''
+                  AND (ClassId IS NULL OR ClassId NOT IN (SELECT Id FROM Classes WHERE Status<>'deleted'))");
+            int created = 0, moved = 0;
+            foreach (var r in rows)
+            {
+                var name = (Val<string>(r, "ClassName") ?? "").Trim();
+                if (name.Length == 0 || name.Length > 50) continue;
+                int id = 0;
+                var found = Query(c, @"SELECT Id FROM Classes WHERE Name=@p0 AND Status<>'deleted'
+                    ORDER BY CASE Status WHEN 'active' THEN 0 ELSE 1 END, Id LIMIT 1", name);
+                if (found.Count > 0) id = Val<int>(found[0], "Id");
+                else
+                {
+                    Exec(c, "INSERT INTO Classes(Name,Note,Status) VALUES(@p0,@p1,'active')", name, "导入班级自动合并");
+                    id = Convert.ToInt32(Query(c, "SELECT last_insert_rowid() Id")[0]["Id"]);
+                    created++;
+                }
+                moved += Exec(c, @"UPDATE Students SET ClassId=@p0
+                    WHERE Status='active' AND TRIM(ClassName)=@p1
+                      AND (ClassId IS NULL OR ClassId NOT IN (SELECT Id FROM Classes WHERE Status<>'deleted'))",
+                    id, name);
+            }
+            if (created > 0 || moved > 0)
+                Log("考生班级合并：新建班级 " + created + " 个，归入系统班级 " + moved + " 人");
         }
 
         private static void EnsureDbFile(string conn)

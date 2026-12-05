@@ -124,7 +124,9 @@ namespace ExamSystem.Server
         private static bool AuthenticateStudent(HttpListenerContext ctx, string studentCode, string pwd,
             out List<Dictionary<string, object>> stu, out int studentId)
         {
-            stu = Db.Query("SELECT Id,Code,Name,ClassName,Pwd FROM Students WHERE Code=@p0", studentCode);
+            stu = Db.Query(@"SELECT st.Id,st.Code,st.Name,COALESCE(cl.Name,st.ClassName) ClassName,st.Pwd
+                FROM Students st LEFT JOIN Classes cl ON cl.Id=st.ClassId
+                WHERE st.Code=@p0", studentCode);
             studentId = 0;
             if (stu.Count == 0) { Fail(ctx, "考生账号不存在"); return false; }
             if (Db.Val<string>(stu[0], "Pwd") != pwd) { Fail(ctx, "密码不正确"); return false; }
@@ -224,7 +226,8 @@ namespace ExamSystem.Server
                 idx++;
                 int qid = Db.Val<int>(sn, "QuestionId");
                 var opts = new List<Dictionary<string, object>>();
-                foreach (var o in Conv.Items(Conv.Obj(Db.Val<string>(sn, "OptionsJson"))["list"]))
+                var optObj = Conv.Obj(Db.Val<string>(sn, "OptionsJson"));
+                foreach (var o in Conv.Items(optObj.ContainsKey("list") ? optObj["list"] : null))
                     if (o is Dictionary<string, object>) opts.Add((Dictionary<string, object>)o);
 
                 // 选项先按 A、B、C… 还原成统一顺序；考试允许随机时，再按考生独立打乱

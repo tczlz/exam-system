@@ -64,7 +64,7 @@
             </StackPanel>
         </Border>
 
-        <TextBlock Grid.Row="1" Text="版本号：β 2.0.0" FontSize="12" Foreground="#000000"
+        <TextBlock Grid.Row="1" Text="版本号：β2.1.1" FontSize="12" Foreground="#000000"
                    HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,8"/>
     </Grid>
 </Window>
