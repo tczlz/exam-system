@@ -226,7 +226,8 @@ namespace ExamSystem.Server
 
         private static Dictionary<string, object> BuildArchive(int sessionId, int studentId, string phase)
         {
-            var stu = Db.Query("SELECT Code,Name,ClassName FROM Students WHERE Id=@p0", studentId);
+            var stu = Db.Query(@"SELECT st.Code,st.Name,COALESCE(cl.Name,st.ClassName) ClassName
+                FROM Students st LEFT JOIN Classes cl ON cl.Id=st.ClassId WHERE st.Id=@p0", studentId);
             if (stu.Count == 0) return new Dictionary<string, object> { { "ok", false }, { "msg", "考生不存在" } };
             var code = Db.Val<string>(stu[0], "Code");
             var name = Db.Val<string>(stu[0], "Name");

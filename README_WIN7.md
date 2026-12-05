@@ -1,6 +1,6 @@
-# 考试系统 β2.0.0 · Windows 7 兼容分支
+# 考试系统 β2.2.3 · Windows 7 兼容分支
 
-本分支把考试系统从 `.NET Framework 4.8` 降到 Windows 7 自带的 `.NET Framework 3.5`，用于在 Win7 SP1 上免安装运行。
+本分支把考试系统从 `.NET Framework 4.8` 降到 Windows 7 自带的 `.NET Framework 3.5`，用于在 Win7 SP1 上免安装运行。该版本使用独立的 β2.2.2 版本号，与 Win10/11 主版本分开管理、分开分发，安装包、程序集和运行目录不可混用。
 
 ## 与 main 分支的差异
 
@@ -52,7 +52,7 @@ $msb = 'C:\Windows\Microsoft.NET\Framework\v3.5\MSBuild.exe'
 ## 运行包结构
 
 ```text
-考试系统_便携版_β2.0.0_Win7_20261203\
+考试系统_便携版_β2.2.2_Win7_2.2.2.04\
   ExamSystem.Server.exe
   ExamSystem.Server.exe.config
   ExamSystem.ServerManager.exe

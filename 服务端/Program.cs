@@ -95,7 +95,10 @@ namespace ExamSystem.Server
         public static void Main(string[] args)
         {
             NativeBootstrap.Prepare();
-            Console.OutputEncoding = Encoding.UTF8;
+            // Win7 的 cmd 默认使用 936 代码页，控制台字体也只稳定支持本地代码页。
+            // 强制 UTF-8 会把中文显示成乱码，这里改用系统默认编码。
+            try { Console.OutputEncoding = Encoding.Default; }
+            catch { }
             Cfg = LoadConfig();
             Console.WriteLine("数据目录: " + Cfg.DataRoot);
             Console.WriteLine("备份目录: " + Cfg.BackupRoot);

@@ -2137,7 +2137,8 @@ namespace ExamSystem.Server
         {
             int sessionId = Qi(ctx, "sessionId");
             string code = Qs(ctx, "code");
-            var stu = Db.Query("SELECT Id,Code,Name,ClassName FROM Students WHERE Code=@p0", code);
+            var stu = Db.Query(@"SELECT st.Id,st.Code,st.Name,COALESCE(cl.Name,st.ClassName) ClassName
+                FROM Students st LEFT JOIN Classes cl ON cl.Id=st.ClassId WHERE st.Code=@p0", code);
             if (stu.Count == 0) { Fail(ctx, "考生不存在"); return; }
             int studentId = Db.Val<int>(stu[0], "Id");
 
