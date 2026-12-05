@@ -1,0 +1,17 @@
+# 统一行尾：仓库内按 LF 存储，Windows 工作区检出为 CRLF
+* text=auto eol=crlf
+
+# 二进制素材，禁止任何转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.dll binary
+*.exe binary
+*.zip binary
+*.xlsx binary
+*.xls binary
+*.docx binary
+*.db binary
+*.bundle binary
+*.pfx binary
