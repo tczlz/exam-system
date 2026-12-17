@@ -368,7 +368,8 @@ namespace ExamSystem.Server
                 {
                     { "blanks", b["blanks"] },
                     { "ignoreCase", b.ContainsKey("ignoreCase") ? b["ignoreCase"] : new List<object>() },
-                    { "ignoreOrder", b.ContainsKey("ignoreOrder") ? b["ignoreOrder"] : false }
+                    { "ignoreOrder", b.ContainsKey("ignoreOrder") ? b["ignoreOrder"] : false },
+                    { "manual", b.ContainsKey("manual") ? b["manual"] : false }
                 });
             }
             else

@@ -256,7 +256,7 @@ namespace ExamSystem.ServerManager
 
             var version = new Label
             {
-                Text = "版本号：β2.2.3",
+                Text = "版本号：β3.0.0",
                 Location = new Point(404, 362),
                 Size = new Size(136, 20),
                 TextAlign = ContentAlignment.TopRight,

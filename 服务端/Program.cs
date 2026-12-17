@@ -111,12 +111,20 @@ namespace ExamSystem.Server
             Console.WriteLine("数据库就绪: " + Db.MainDb + " / 备份副本: " + Db.BakDb);
             BackupSvc.MigrateLegacyRootSnapshots();
 
+            // 必须在巡检线程启动前完成：否则重启瞬间就会先按旧结束时间把卷抢着收了
+            CheckServerInterrupt();
+
             StartListener();
 
             var ticker = new Thread(TickerLoop) { IsBackground = true };
             ticker.Start();
             var snapshot = new Thread(SnapshotLoop) { IsBackground = true };
             snapshot.Start();
+            var heartbeat = new Thread(HeartbeatLoop) { IsBackground = true };
+            heartbeat.Start();
+
+            AppDomain.CurrentDomain.ProcessExit += delegate { MarkCleanShutdown(); };
+            Console.CancelKeyPress += delegate(object s, ConsoleCancelEventArgs e) { MarkCleanShutdown(); };
 
             Console.WriteLine();
             Console.WriteLine("================ 服务已启动 ================");
@@ -269,6 +277,91 @@ namespace ExamSystem.Server
             }
         }
 
+        /// <summary>
+        /// 启动时比对最后一次心跳，判断服务端是否曾经中断（崩溃、断电、被关掉）。
+        /// 中断过就把当时进行中的场次挂起：结束时间作废，等教师确定后才收卷。
+        /// 判定阈值：上次是正常退出（有 clean 标记）5 秒，非正常退出 30 秒。
+        /// </summary>
+        private static void CheckServerInterrupt()
+        {
+            try
+            {
+                var last = Db.Query("SELECT At,COALESCE(Clean,0) Clean FROM ServerTicks ORDER BY Id DESC LIMIT 1");
+                var now = DateTime.Now;
+                if (last.Count > 0)
+                {
+                    DateTime from;
+                    int clean = Db.Val<int>(last[0], "Clean");
+                    if (DateTime.TryParse(Db.Val<string>(last[0], "At"), out from))
+                    {
+                        double gap = (now - from).TotalSeconds;
+                        double limit = clean == 1 ? 5 : 30;
+                        if (gap > limit) ApplyInterrupt(from, (int)gap);
+                    }
+                }
+                using (var c = Db.OpenMain())
+                    Db.Exec(c, "INSERT INTO ServerTicks(At,Clean) VALUES(GETDATE(),0)");
+            }
+            catch (Exception ex) { Db.Log("中断检测失败: " + ex.Message); }
+        }
+
+        private static void ApplyInterrupt(DateTime from, int seconds)
+        {
+            var affected = Db.Query("SELECT Id,Status,CONVERT(NVARCHAR(20),StartAt,120) StartAt FROM Sessions WHERE Status IN ('running','paused','scheduled')");
+            var ids = new List<string>();
+            foreach (var r in affected)
+            {
+                int id = Db.Val<int>(r, "Id");
+                string st = Db.Val<string>(r, "Status");
+                if (st == "scheduled")
+                {
+                    // 中断期间到了开考时间的场次也一并挂起，避免一恢复就自动开考
+                    DateTime startAt;
+                    if (!DateTime.TryParse(Db.Val<string>(r, "StartAt"), out startAt) || startAt > DateTime.Now) continue;
+                }
+                ids.Add(id.ToString());
+                using (var c = Db.OpenMain())
+                    Db.Exec(c, @"UPDATE Sessions SET EndPending=1, EndHoldSince=GETDATE(), EndHoldReason=@p0
+                        WHERE Id=@p1 AND COALESCE(EndPending,0)=0",
+                        "服务端中断 " + (seconds / 60) + " 分 " + (seconds % 60) + " 秒，结束时间待教师确认", id);
+            }
+            using (var c = Db.OpenMain())
+                Db.Exec(c, "INSERT INTO ServerInterrupts(FromAt,ToAt,Seconds,Sessions) VALUES(@p0,@p1,@p2,@p3)",
+                    from.ToString("yyyy-MM-dd HH:mm:ss"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                    seconds, string.Join(",", ids.ToArray()));
+            Db.Log("检测到服务端中断 " + seconds + " 秒，挂起场次: " + (ids.Count == 0 ? "无" : string.Join(",", ids.ToArray())));
+        }
+
+        /// <summary>每 5 秒落一次心跳，给下次启动判断“中断了多久”提供依据。</summary>
+        private static void HeartbeatLoop()
+        {
+            int n = 0;
+            while (true)
+            {
+                try
+                {
+                    using (var c = Db.OpenMain())
+                        Db.Exec(c, "INSERT INTO ServerTicks(At,Clean) VALUES(GETDATE(),0)");
+                    if (++n % 240 == 0)
+                        using (var c = Db.OpenMain())
+                            Db.Exec(c, "DELETE FROM ServerTicks WHERE Id <= (SELECT MAX(Id)-1200 FROM ServerTicks)");
+                }
+                catch (Exception ex) { Db.Log("心跳写入失败: " + ex.Message); }
+                Thread.Sleep(5000);
+            }
+        }
+
+        /// <summary>正常退出打标记：下次启动按 5 秒阈值判断是否算中断。</summary>
+        private static void MarkCleanShutdown()
+        {
+            try
+            {
+                using (var c = Db.OpenMain())
+                    Db.Exec(c, "INSERT INTO ServerTicks(At,Clean) VALUES(GETDATE(),1)");
+            }
+            catch { }
+        }
+
         /// <summary>后台巡检：到时自动开考、到点自动收卷</summary>
         private static void TickerLoop()
         {
@@ -277,11 +370,17 @@ namespace ExamSystem.Server
                 try
                 {
                     var now = DateTime.Now;
-                    var list = Db.Query("SELECT Id,Status,StartAt,EndAt FROM Sessions WHERE Status IN ('scheduled','running','paused','finished','archived')");
+                    var list = Db.Query("SELECT Id,Status,StartAt,EndAt,COALESCE(EndPending,0) EndPending FROM Sessions WHERE Status IN ('scheduled','running','paused','finished','archived')");
                     foreach (var row in list)
                     {
                         int id = Db.Val<int>(row, "Id");
                         string st = Db.Val<string>(row, "Status");
+                        bool endPending = Db.Val<int>(row, "EndPending") != 0;
+                        if (st == "finished" || st == "archived")
+                        {
+                            // 断联补传后如果已答数变多，自动生成第 2 版归档
+                            Api.RebuildArchivesIfNeeded(id);
+                        }
                         if (st == "archived")
                         {
                             Api.TryAutoReviewArchive(id);
@@ -289,6 +388,8 @@ namespace ExamSystem.Server
                         }
                         if (st == "scheduled")
                         {
+                            // 中断挂起中：不自动开考，等教师点开始
+                            if (endPending) continue;
                             var startAt = DateTime.Parse(Db.Val<string>(row, "StartAt"));
                             if (startAt <= now) Api.StartSession(id);
                         }
@@ -297,6 +398,8 @@ namespace ExamSystem.Server
                             // 开考30分钟缺考判定 + 全员完成后自动归档
                             Api.TryAutoCompleteExam(id);
                             if (st != "running") continue;
+                            // 服务端中断过：不按旧结束时间收卷，等教师确定结束时间
+                            if (endPending) continue;
                             string endAtS = Db.Val<string>(row, "EndAt");
                             if (!string.IsNullOrEmpty(endAtS) && DateTime.Parse(endAtS) <= now) Api.FinishSession(id);
                         }

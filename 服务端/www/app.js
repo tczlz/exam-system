@@ -30,6 +30,8 @@ let MONITOR_CHEAT_ON = true;
 let MONITOR_SWITCH_BUSY = false;
 let MONITOR_DATA = [];
 let MONITOR_SEARCH = '';
+let MONITOR_SESSION = {};
+let MONITOR_HOLD_BUSY = false;
 const MONITOR_LOCK_BUSY = new Set();
 let EXAM_NOTICE_TIMER = null;
 
@@ -743,6 +745,532 @@ async function onImgFilePicked(e) {
     insertAtCursor(IMG_TARGET, `[[img:${id}]]`);
     toast('图片已插入');
   } catch (err) { toast('图片上传失败：' + err.message, 3500); }
+}
+
+/* ---------- 画板：手写作图后作为图片插入题干 / 参考答案 ---------- */
+let BD = null;
+let BD_TARGET = null;
+const BD_COLORS = ['#1f2328', '#e02b2b', '#e86a14', '#f2b005', '#2ea043', '#0e9f9f',
+  '#2f7ff0', '#5b3fc9', '#d62fb4', '#8a5a2b', '#6b7280'];
+
+function openBoard(sel) {
+  const target = typeof sel === 'string' ? $(sel) : sel;
+  if (!target) { toast('找不到画板要插入的位置'); return; }
+  if (!BD) buildBoard();
+  BD_TARGET = target;
+  // 打开画板前没有把光标放进输入框时，插入到末尾，避免图片跑到题干最前面
+  if (document.activeElement !== target && target.setSelectionRange) {
+    try { target.setSelectionRange(target.value.length, target.value.length); } catch (e) { }
+  }
+  BD.tool = 'pen';
+  BD.color = BD_COLORS[0];
+  BD.width = 3;
+  BD.ops = [];
+  BD.live = null;
+  BD.erasing = false;
+  BD.eraseHits = null;
+  BD.textPos = null;
+  BD.textEl.classList.add('hidden');
+  BD.mask.classList.remove('hidden');
+  BD.widthInput.value = '3';
+  BD.widthVal.textContent = '3';
+  syncBoardTools();
+  syncBoardSwatches();
+  requestAnimationFrame(() => {
+    sizeBoard();
+    redrawBoard();
+    updateBoardUndo();
+  });
+}
+function closeBoard() {
+  if (!BD) return;
+  BD.textEl.classList.add('hidden');
+  BD.mask.classList.add('hidden');
+  BD_TARGET = null;
+}
+
+function buildBoard() {
+  const mask = document.createElement('div');
+  mask.className = 'bd-mask hidden';
+  mask.innerHTML = `
+    <div class="bd-win" role="dialog" aria-label="画板">
+      <div class="bd-head">
+        <span class="bd-title">画板</span>
+        <span class="bd-tip">用鼠标书写或作图，保存后作为图片插入；Esc 关闭</span>
+        <button type="button" class="bd-x" id="bd-x" title="关闭">×</button>
+      </div>
+      <div class="bd-body">
+        <div class="bd-tools" id="bd-tools">
+          <button type="button" class="bd-tool on" data-tool="pen" title="自由书写">画笔</button>
+          <button type="button" class="bd-tool" data-tool="hl" title="半透明荧光笔">高亮</button>
+          <button type="button" class="bd-tool" data-tool="eraser" title="擦除整笔笔迹或整块图形">橡皮</button>
+          <span class="bd-sep"></span>
+          <button type="button" class="bd-tool" data-tool="line" title="直线">直线</button>
+          <button type="button" class="bd-tool" data-tool="arrow" title="箭头">箭头</button>
+          <button type="button" class="bd-tool" data-tool="rect" title="矩形">矩形</button>
+          <button type="button" class="bd-tool" data-tool="ellipse" title="椭圆">椭圆</button>
+          <button type="button" class="bd-tool" data-tool="text" title="点一下画布输入文字">文字</button>
+        </div>
+        <div class="bd-stage" id="bd-stage">
+          <canvas class="bd-canvas" id="bd-canvas"></canvas>
+          <canvas class="bd-overlay" id="bd-overlay"></canvas>
+          <textarea class="bd-text hidden" id="bd-text" spellcheck="false" placeholder="输入文字"></textarea>
+        </div>
+      </div>
+      <div class="bd-foot">
+        <div class="bd-swatches" id="bd-swatches"></div>
+        <label class="bd-width">粗细
+          <input type="range" id="bd-width" min="1" max="12" step="1" value="3">
+          <b id="bd-wv">3</b>
+        </label>
+        <button type="button" class="btn" id="bd-undo">撤销</button>
+        <button type="button" class="btn" id="bd-clear">清空</button>
+        <span class="bd-grow"></span>
+        <button type="button" class="btn" id="bd-cancel">取消</button>
+        <button type="button" class="btn primary" id="bd-save">保存并插入</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+
+  BD = {
+    mask: mask,
+    stage: mask.querySelector('#bd-stage'),
+    canvas: mask.querySelector('#bd-canvas'),
+    overlay: mask.querySelector('#bd-overlay'),
+    textEl: mask.querySelector('#bd-text'),
+    widthInput: mask.querySelector('#bd-width'),
+    widthVal: mask.querySelector('#bd-wv'),
+    swatches: mask.querySelector('#bd-swatches'),
+    undoBtn: mask.querySelector('#bd-undo'),
+    tool: 'pen',
+    color: BD_COLORS[0],
+    width: 3,
+    ops: [],
+    live: null,
+    erasing: false,
+    eraseHits: null,
+    textPos: null,
+    dpr: 2,
+    w: 0,
+    h: 0
+  };
+  BD.ctx = BD.canvas.getContext('2d');
+  BD.octx = BD.overlay.getContext('2d');
+
+  mask.querySelector('#bd-x').onclick = closeBoard;
+  mask.querySelector('#bd-cancel').onclick = closeBoard;
+  mask.querySelector('#bd-undo').onclick = undoBoard;
+  mask.querySelector('#bd-clear').onclick = () => {
+    if (!BD.ops.length) return;
+    if (!confirm('清空整块画板？')) return;
+    BD.ops = [];
+    redrawBoard();
+    updateBoardUndo();
+  };
+  mask.querySelector('#bd-save').onclick = saveBoard;
+  mask.querySelector('#bd-tools').addEventListener('click', ev => {
+    const b = ev.target.closest('.bd-tool');
+    if (!b) return;
+    BD.tool = b.dataset.tool;
+    if (BD.tool !== 'text') boardCommitText();
+    syncBoardTools();
+    updateBoardCursor();
+  });
+  BD.widthInput.oninput = () => {
+    BD.width = Number(BD.widthInput.value) || 3;
+    BD.widthVal.textContent = BD.width;
+    updateBoardCursor();
+  };
+
+  BD_COLORS.concat(['#ffffff']).forEach(c => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'bd-swatch' + (c === '#ffffff' ? ' white' : '');
+    b.style.background = c;
+    b.dataset.color = c;
+    b.title = c === '#ffffff' ? '白色（擦除后补白）' : '选择颜色';
+    b.onclick = () => {
+      BD.color = c;
+      syncBoardSwatches();
+    };
+    BD.swatches.appendChild(b);
+  });
+
+  const ov = BD.overlay;
+  ov.addEventListener('pointerdown', boardDown);
+  ov.addEventListener('pointermove', boardMove);
+  ov.addEventListener('pointerup', boardUp);
+  ov.addEventListener('pointercancel', boardUp);
+  ov.addEventListener('pointerleave', e => { if (!BD.live && !BD.erasing) BD.octx.clearRect(0, 0, BD.w, BD.h); });
+
+  BD.textEl.addEventListener('blur', boardCommitText);
+  BD.textEl.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.stopPropagation(); BD.textEl.classList.add('hidden'); }
+    else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); boardCommitText(); }
+  });
+
+  window.addEventListener('resize', () => {
+    if (!BD || BD.mask.classList.contains('hidden')) return;
+    const snapshot = BD.ops;
+    sizeBoard();
+    BD.ops = snapshot;
+    redrawBoard();
+  });
+  document.addEventListener('keydown', e => {
+    if (!BD || BD.mask.classList.contains('hidden')) return;
+    if (e.key === 'Escape') { e.stopPropagation(); closeBoard(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoBoard(); }
+  });
+
+  updateBoardCursor();
+}
+
+function updateBoardCursor() {
+  if (!BD) return;
+  const t = BD.tool;
+  BD.overlay.style.cursor = t === 'text' ? 'text' : (t === 'eraser' ? 'cell' : 'crosshair');
+  BD.overlay.style.touchAction = 'none';
+}
+
+function syncBoardTools() {
+  if (!BD) return;
+  BD.mask.querySelectorAll('.bd-tool').forEach(b => b.classList.toggle('on', b.dataset.tool === BD.tool));
+  updateBoardCursor();
+}
+
+function syncBoardSwatches() {
+  if (!BD) return;
+  BD.swatches.querySelectorAll('.bd-swatch').forEach(b => b.classList.toggle('on', b.dataset.color === BD.color));
+}
+
+function sizeBoard() {
+  const stage = BD.stage;
+  const w = Math.max(320, Math.floor(stage.clientWidth));
+  const h = Math.max(240, Math.floor(stage.clientHeight));
+  const dpr = 2;
+  [BD.canvas, BD.overlay].forEach(cv => {
+    cv.width = Math.floor(w * dpr);
+    cv.height = Math.floor(h * dpr);
+    cv.style.width = w + 'px';
+    cv.style.height = h + 'px';
+  });
+  BD.dpr = dpr;
+  BD.w = w;
+  BD.h = h;
+  BD.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  BD.octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function boardPos(e) {
+  const r = BD.overlay.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+
+function hexA(hex, a) {
+  const s = String(hex || '#000000').replace('#', '');
+  const n = s.length === 3 ? s.split('').map(c => c + c).join('') : s;
+  const r = parseInt(n.slice(0, 2), 16) || 0;
+  const g = parseInt(n.slice(2, 4), 16) || 0;
+  const b = parseInt(n.slice(4, 6), 16) || 0;
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+function applyStroke(ctx, op) {
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = op.hl ? hexA(op.color, 0.35) : op.color;
+  ctx.fillStyle = ctx.strokeStyle;
+  ctx.lineWidth = op.hl ? Math.max(6, op.width * 4) : op.width;
+}
+
+function drawOp(ctx, op) {
+  ctx.save();
+  if (op.kind === 'stroke') {
+    applyStroke(ctx, op);
+    const pts = op.pts;
+    if (pts.length === 1) {
+      ctx.beginPath();
+      ctx.arc(pts[0][0], pts[0][1], Math.max(0.6, ctx.lineWidth / 2), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.stroke();
+    }
+  } else if (op.kind === 'text') {
+    ctx.fillStyle = op.color;
+    ctx.textBaseline = 'top';
+    ctx.font = `${op.size}px "Microsoft YaHei", system-ui, sans-serif`;
+    String(op.text).split('\n').forEach((line, i) => ctx.fillText(line, op.x, op.y + i * (op.size * 1.35)));
+  } else {
+    applyStroke(ctx, op);
+    const a = op.a, b = op.b;
+    ctx.beginPath();
+    if (op.kind === 'line') {
+      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    } else if (op.kind === 'arrow') {
+      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+      const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const head = Math.min(len * 0.6, Math.max(10, ctx.lineWidth * 4 + 7));
+      const sp = 0.42;
+      ctx.moveTo(b[0], b[1]); ctx.lineTo(b[0] - head * Math.cos(ang - sp), b[1] - head * Math.sin(ang - sp));
+      ctx.moveTo(b[0], b[1]); ctx.lineTo(b[0] - head * Math.cos(ang + sp), b[1] - head * Math.sin(ang + sp));
+    } else if (op.kind === 'rect') {
+      ctx.rect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]));
+    } else if (op.kind === 'ellipse') {
+      const cx = (a[0] + b[0]) / 2, cy = (a[1] + b[1]) / 2;
+      const rx = Math.abs(b[0] - a[0]) / 2, ry = Math.abs(b[1] - a[1]) / 2;
+      ctx.ellipse(cx, cy, Math.max(0.5, rx), Math.max(0.5, ry), 0, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function redrawBoard() {
+  const ctx = BD.ctx;
+  ctx.save();
+  ctx.setTransform(BD.dpr, 0, 0, BD.dpr, 0, 0);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, BD.w, BD.h);
+  ctx.restore();
+  BD.ops.forEach(op => drawOp(ctx, op));
+  BD.octx.clearRect(0, 0, BD.w, BD.h);
+}
+
+function boardDown(e) {
+  if (e.button !== 0) return;
+  const p = boardPos(e);
+  BD.overlay.setPointerCapture(e.pointerId);
+
+  if (BD.tool === 'text') {
+    boardCommitText();
+    BD.textPos = p;
+    const ta = BD.textEl;
+    ta.value = '';
+    ta.style.left = p.x + 'px';
+    ta.style.top = p.y + 'px';
+    ta.style.color = BD.color;
+    ta.style.fontSize = (14 + BD.width * 2) + 'px';
+    ta.classList.remove('hidden');
+    setTimeout(() => ta.focus(), 0);
+    return;
+  }
+
+  if (BD.tool === 'eraser') {
+    BD.erasing = true;
+    BD.eraseHits = new Set();
+    boardEraseAt(p);
+    return;
+  }
+
+  if (BD.tool === 'pen' || BD.tool === 'hl') {
+    BD.live = { kind: 'stroke', hl: BD.tool === 'hl', color: BD.color, width: BD.width, pts: [[p.x, p.y]] };
+    return;
+  }
+
+  BD.live = { kind: BD.tool, color: BD.color, width: BD.width, a: [p.x, p.y], b: [p.x, p.y] };
+}
+
+function boardMove(e) {
+  if (!BD.live && !BD.erasing) return;
+  const p = boardPos(e);
+
+  if (BD.erasing) { boardEraseAt(p); return; }
+
+  const op = BD.live;
+  if (op.kind === 'stroke') {
+    const last = op.pts[op.pts.length - 1];
+    if (Math.hypot(p.x - last[0], p.y - last[1]) < 1.2) return;
+    op.pts.push([p.x, p.y]);
+    BD.ctx.save();
+    applyStroke(BD.ctx, op);
+    BD.ctx.beginPath();
+    BD.ctx.moveTo(last[0], last[1]);
+    BD.ctx.lineTo(p.x, p.y);
+    BD.ctx.stroke();
+    BD.ctx.restore();
+  } else {
+    op.b = [p.x, p.y];
+    BD.octx.clearRect(0, 0, BD.w, BD.h);
+    drawOp(BD.octx, op);
+  }
+}
+
+function boardUp(e) {
+  if (BD.erasing) {
+    BD.erasing = false;
+    if (BD.eraseHits && BD.eraseHits.size) {
+      BD.ops = BD.ops.filter((_, i) => !BD.eraseHits.has(i));
+      redrawBoard();
+      updateBoardUndo();
+    }
+    BD.eraseHits = null;
+    BD.octx.clearRect(0, 0, BD.w, BD.h);
+    return;
+  }
+  if (!BD.live) return;
+  const op = BD.live;
+  BD.live = null;
+  BD.octx.clearRect(0, 0, BD.w, BD.h);
+
+  if (op.kind === 'stroke') {
+    if (op.pts.length === 0) return;
+    BD.ops.push(op);
+    if (op.pts.length === 1) drawOp(BD.ctx, op);
+  } else {
+    const dx = Math.abs(op.b[0] - op.a[0]), dy = Math.abs(op.b[1] - op.a[1]);
+    if (dx < 3 && dy < 3) return;
+    BD.ops.push(op);
+    drawOp(BD.ctx, op);
+  }
+  updateBoardUndo();
+}
+
+function boardEraseAt(p) {
+  const radius = 10 + BD.width;
+  const ctx = BD.octx;
+  ctx.clearRect(0, 0, BD.w, BD.h);
+  ctx.save();
+  ctx.strokeStyle = '#c0c6d2';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  let changed = false;
+  BD.ops.forEach((op, i) => {
+    if (BD.eraseHits.has(i)) return;
+    if (opHitTest(op, p, radius)) { BD.eraseHits.add(i); changed = true; }
+  });
+  if (changed) {
+    const keep = BD.ops.filter((_, i) => !BD.eraseHits.has(i));
+    const ctx2 = BD.ctx;
+    ctx2.save();
+    ctx2.setTransform(BD.dpr, 0, 0, BD.dpr, 0, 0);
+    ctx2.fillStyle = '#fff';
+    ctx2.fillRect(0, 0, BD.w, BD.h);
+    ctx2.restore();
+    keep.forEach(o => drawOp(ctx2, o));
+  }
+}
+
+function segDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 === 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function opHitTest(op, p, r) {
+  if (op.kind === 'stroke') {
+    const pts = op.pts;
+    for (let i = 0; i < pts.length; i++) {
+      if (Math.hypot(p.x - pts[i][0], p.y - pts[i][1]) <= r + op.width / 2) return true;
+      if (i > 0 && segDist(p.x, p.y, pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]) <= r + op.width / 2) return true;
+    }
+    return false;
+  }
+  if (op.kind === 'text') {
+    const w = Math.max(24, String(op.text).length * op.size * 0.9);
+    const h = op.size * 1.4 * String(op.text).split('\n').length;
+    return p.x >= op.x - r && p.x <= op.x + w + r && p.y >= op.y - r && p.y <= op.y + h + r;
+  }
+  const x1 = Math.min(op.a[0], op.b[0]), x2 = Math.max(op.a[0], op.b[0]);
+  const y1 = Math.min(op.a[1], op.b[1]), y2 = Math.max(op.a[1], op.b[1]);
+  if (op.kind === 'rect' || op.kind === 'ellipse') {
+    return p.x >= x1 - r && p.x <= x2 + r && p.y >= y1 - r && p.y <= y2 + r;
+  }
+  return segDist(p.x, p.y, op.a[0], op.a[1], op.b[0], op.b[1]) <= r + op.width / 2;
+}
+
+function boardCommitText() {
+  if (!BD) return;
+  const ta = BD.textEl;
+  if (ta.classList.contains('hidden')) return;
+  const txt = ta.value;
+  ta.classList.add('hidden');
+  if (!txt.trim() || !BD.textPos) return;
+  const op = { kind: 'text', color: BD.color, size: 14 + BD.width * 2, x: BD.textPos.x, y: BD.textPos.y, text: txt };
+  BD.ops.push(op);
+  drawOp(BD.ctx, op);
+  updateBoardUndo();
+  BD.textPos = null;
+}
+
+function undoBoard() {
+  if (!BD || !BD.ops.length) { toast('没有可撤销的操作'); return; }
+  const last = BD.ops[BD.ops.length - 1];
+  if (last.kind === 'text') boardCommitText();
+  BD.ops.pop();
+  redrawBoard();
+  updateBoardUndo();
+}
+
+function updateBoardUndo() {
+  if (!BD) return;
+  BD.undoBtn.disabled = !BD.ops.length;
+}
+
+function boardTrim() {
+  const cv = BD.canvas;
+  const ctx = BD.ctx;
+  const w = cv.width, h = cv.height;
+  const data = ctx.getImageData(0, 0, w, h).data;
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      const i = row + x * 4;
+      if (data[i] < 246 || data[i + 1] < 246 || data[i + 2] < 246) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return null;
+  const pad = Math.round(10 * BD.dpr);
+  minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
+  maxX = Math.min(w - 1, maxX + pad); maxY = Math.min(h - 1, maxY + pad);
+  // 画布按 2 倍像素绘制（保证笔迹细腻），导出时缩回 1 倍逻辑尺寸：
+  // 与手写时的视觉大小一致，插入题干后不会被放大一倍
+  const sw = maxX - minX + 1, sh = maxY - minY + 1;
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(sw / BD.dpr));
+  out.height = Math.max(1, Math.round(sh / BD.dpr));
+  const octx = out.getContext('2d');
+  octx.fillStyle = '#fff';
+  octx.fillRect(0, 0, out.width, out.height);
+  octx.drawImage(cv, minX, minY, sw, sh, 0, 0, out.width, out.height);
+  return out;
+}
+
+async function saveBoard() {
+  boardCommitText();
+  if (!BD.ops.length) { toast('画板还是空的，请先书写或作图'); return; }
+  const out = boardTrim();
+  if (!out) { toast('画板还是空的，请先书写或作图'); return; }
+
+  const btn = BD.mask.querySelector('#bd-save');
+  btn.disabled = true;
+  toast('画板图片上传中…');
+  try {
+    const base64 = out.toDataURL('image/png');
+    const d = await api('/api/media/upload', { name: '手写作图.png', ext: 'png', base64 });
+    const target = BD_TARGET;
+    insertAtCursor(target, `[[img:${d.id}]]`);
+    closeBoard();
+    toast('画板已插入');
+  } catch (err) {
+    toast('画板插入失败：' + err.message, 3500);
+    btn.disabled = false;
+  }
 }
 
 /* ---------- 题库：目录树 + 题目列表 ---------- */
@@ -1481,59 +2009,250 @@ function newQuestionForm() { openQuestionForm(null); }
 
 function openQuestionForm(q) {
   const editing = !!q;
-  const a = (q && q.answer) || {};
   const type = q ? q.QType : 'single';
   const typeOpts = Object.entries(QTYPE_NAMES).filter(([v]) => v !== 'subjective')
     .map(([v, n]) => `<option value="${v}"${v === type ? ' selected' : ''}>${n}</option>`).join('');
   const fid = q && q.FolderId ? q.FolderId : (Q_FOLDER > 0 ? Q_FOLDER : 0);
-  const ta = 'width:100%;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:13px';
+  NQ_CHIPS = { know: splitChips(q ? q.Knowledge : ''), tags: splitChips(q ? q.Tags : '') };
   showModal(editing ? `编辑题目 #${q.Id}` : '新增题目', `
-    <div class="form-grid" style="grid-template-columns:1fr 1fr">
-      <div class="field"><label>题型</label>
-        <select id="nq-type" onchange="renderAnswerArea()">${typeOpts}</select></div>
-      <div class="field"><label>卷面显示名称</label><input id="nq-display" value="${esc(q ? q.DisplayName : '')}" placeholder="如 单项选择题 / 解答题"></div>
+    <div class="qe" id="qe-root">
+      <select id="nq-type" class="qe-type" title="题型" onchange="renderAnswerArea()">${typeOpts}</select>
+      <div class="qe-editor">
+        <div class="qe-toolbar">${qeToolbarHtml()}</div>
+        <textarea id="nq-stem" class="qe-stem" placeholder="请输入题干；用 ______ 表示需要学生填写的横线">${esc(q ? q.Stem : '')}</textarea>
+      </div>
+      <div id="nq-answer-area"></div>
+      <textarea id="nq-analysis" class="qe-line" rows="1" placeholder="解析（可选，评阅与回看时展示）">${esc(q ? (q.Analysis || '') : '')}</textarea>
+      <div class="qe-field">
+        <label class="qe-lb">难度 <span class="qe-i" title="难度系数：1 最易，0 最难">i</span></label>
+        <select id="nq-diff" class="qe-diff">${diffOptionsHtml(q)}</select>
+      </div>
+      <div class="qe-field"><label class="qe-lb">知识点</label>
+        <div class="qe-chipbox" data-kind="know">${chipsHtml('know')}</div></div>
+      <div class="qe-field"><label class="qe-lb">标签</label>
+        <div class="qe-chipbox" data-kind="tags">${chipsHtml('tags')}</div></div>
+      <div class="qe-foot">
+        <div class="qe-mini"><label>所属文件夹</label><select id="nq-folder">${folderOptionsHtml(fid)}</select></div>
+        <div class="qe-mini"><label>卷面显示名称</label><input id="nq-display" value="${esc(q ? q.DisplayName : '')}" placeholder="默认按题型"></div>
+        <div class="qe-save"><button class="btn primary" onclick="saveQuestion(${editing ? q.Id : 0})">${editing ? '保存修改' : '保存题目'}</button></div>
+      </div>
+      <input type="file" id="img-file" accept="image/*" style="display:none" onchange="onImgFilePicked(event)">
     </div>
-    <div class="field" style="margin-top:12px"><label>题干</label>
-      <textarea id="nq-stem" rows="3" style="${ta}">${esc(q ? q.Stem : '')}</textarea>
-      <div class="rich-tools"><button class="btn mini" onclick="pickImageFor('#nq-stem')">插入图片</button>
-        <span class="hint">可粘贴截图</span></div>
-      <div class="rich-prev" id="nq-stem-prev"></div></div>
-    <div class="field" style="margin-top:12px"><label>所属文件夹</label><select id="nq-folder">${folderOptionsHtml(fid)}</select></div>
-    <div id="nq-answer-area" style="margin-top:14px"></div>
-    <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;margin-top:12px">
-      <div class="field"><label>难易度</label>
-        <select id="nq-diff">${['简单', '中等', '困难'].map(d => `<option${(q && q.Difficulty ? q.Difficulty : '中等') === d ? ' selected' : ''}>${d}</option>`).join('')}</select></div>
-      <div class="field"><label>知识点</label><input id="nq-know" value="${esc(q ? (q.Knowledge || '') : '')}"></div>
-      <div class="field"><label>标签</label><input id="nq-tags" value="${esc(q ? (q.Tags || '') : '')}"></div>
-    </div>
-    <div class="field" style="margin-top:12px"><label>答案解析</label>
-      <textarea id="nq-analysis" rows="2" style="${ta}">${esc(q ? (q.Analysis || '') : '')}</textarea>
-      <div class="rich-tools"><button class="btn mini" onclick="pickImageFor('#nq-analysis')">插入图片</button>
-        <span class="hint">可粘贴截图</span></div>
-      <div class="rich-prev" id="nq-analysis-prev"></div></div>
-    <input type="file" id="img-file" accept="image/*" style="display:none" onchange="onImgFilePicked(event)">
-    <div class="btn-row"><button class="btn primary" onclick="saveQuestion(${editing ? q.Id : 0})">${editing ? '保存修改' : '保存题目'}</button></div>
-  `);
-  setupRichField($('#nq-stem'), $('#nq-stem-prev'));
-  setupRichField($('#nq-analysis'), $('#nq-analysis-prev'));
+  `, true);
+  const box = $('#modal .modal');
+  if (box) box.style.width = 'min(1180px,96vw)';
+  const mbody = $('#modal-body');
+  if (mbody) mbody.style.maxHeight = '84vh';
+  setupRichField($('#nq-stem'), null);
   renderAnswerArea(q);
+}
+
+/* ---------- 题目编辑：富编辑器工具条 ---------- */
+
+const QE_SYMBOLS = ['Ω', 'α', 'β', 'γ', 'δ', 'θ', 'λ', 'μ', 'π', 'ρ', 'σ', 'φ', 'ω', 'Δ', 'Σ', '√',
+  '≤', '≥', '≠', '≈', '∞', '±', '×', '÷', '°', '‰', '∫', '∑', '∈', '∪', '∩', '⊥'];
+const QE_SUP = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾', 'n': 'ⁿ', 'i': 'ⁱ' };
+const QE_SUB = { '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉', '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎', 'a': 'ₐ', 'e': 'ₑ', 'o': 'ₒ', 'x': 'ₓ', 'i': 'ᵢ', 'n': 'ₙ' };
+
+function qeToolbarHtml() {
+  const syms = QE_SYMBOLS.map(s => `<button type="button" title="插入 ${s}" onclick="qeInsert('${s}')">${s}</button>`).join('');
+  return `<button type="button" class="qt" title="上标，如 n²" onclick="qeMark('sup')">x²</button>
+    <button type="button" class="qt" title="下标，如 O₂" onclick="qeMark('sub')">x₂</button>
+    <span class="qt-sep"></span>
+    <div class="qt-wrap"><button type="button" class="qt" onclick="event.stopPropagation();qeToggleSymbols(this)">Ω 符号 ▾</button>
+      <div class="qt-pop">${syms}</div></div>
+    <span class="qt-sep"></span>
+    <button type="button" class="qt" title="插入一条填空横线" onclick="qeInsert('______')">＿ 填空位</button>
+    <button type="button" class="qt" title="插入图片（也可直接粘贴截图）" onclick="pickImageFor('#nq-stem')">图片</button>
+    <button type="button" class="qt" title="打开画板手写作图，保存后插入为图片" onclick="openBoard('#nq-stem')">画板</button>
+    <span class="qt-sep"></span>
+    <button type="button" class="qt" title="放大 / 还原编辑区" onclick="qeBig(this)">⤢ 放大</button>
+    <button type="button" class="qt" title="清空题干" onclick="qeClearStem()">⌫ 清空</button>`;
+}
+
+function qeToggleSymbols(btn) {
+  const pop = btn.parentElement.querySelector('.qt-pop');
+  const open = pop.classList.contains('show');
+  document.querySelectorAll('.qt-pop.show').forEach(p => p.classList.remove('show'));
+  if (!open) pop.classList.add('show');
+}
+document.addEventListener('click', () => document.querySelectorAll('.qt-pop.show').forEach(p => p.classList.remove('show')));
+
+function insertInto(el, text) {
+  if (!el) return;
+  const s = el.selectionStart == null ? el.value.length : el.selectionStart;
+  const e = el.selectionEnd == null ? s : el.selectionEnd;
+  el.value = el.value.slice(0, s) + text + el.value.slice(e);
+  el.focus();
+  el.selectionStart = el.selectionEnd = s + text.length;
+}
+
+function qeInsert(text) {
+  document.querySelectorAll('.qt-pop.show').forEach(p => p.classList.remove('show'));
+  insertInto($('#nq-stem'), text);
+}
+
+function qeInsertRef(text) {
+  insertInto($('#nq-ref'), text);
+}
+
+function pickJudge(v) {
+  const inp = $('#nq-judge');
+  if (inp) inp.value = v;
+  $$('#nq-judge-list .opt-row').forEach(r => r.classList.toggle('on', r.dataset.key === v));
+}
+
+function qeMark(kind) {
+  const ta = $('#nq-stem');
+  if (!ta) return;
+  const s = ta.selectionStart, e = ta.selectionEnd;
+  if (s == null || s === e) { toast('先选中要转换的文字'); return; }
+  const map = kind === 'sup' ? QE_SUP : QE_SUB;
+  const src = ta.value.slice(s, e);
+  let out = '', lost = 0;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i], low = ch.toLowerCase(), rep = map[low];
+    if (rep) out += rep;
+    else { out += ch; if (!/\s/.test(ch)) lost++; }
+  }
+  ta.value = ta.value.slice(0, s) + out + ta.value.slice(e);
+  ta.focus();
+  ta.selectionStart = ta.selectionEnd = s + out.length;
+  if (lost) toast('部分字符没有对应的' + (kind === 'sup' ? '上标' : '下标') + '写法，已原样保留', 3000);
+}
+
+function qeBig(btn) {
+  const root = $('#qe-root');
+  if (!root) return;
+  const on = root.classList.toggle('big');
+  btn.textContent = on ? '⤡ 还原' : '⤢ 放大';
+}
+
+function qeClearStem() {
+  const ta = $('#nq-stem');
+  if (!ta || !ta.value.trim()) return;
+  if (!confirm('清空题干内容？')) return;
+  ta.value = '';
+  ta.focus();
+}
+
+/* ---------- 题目编辑：知识点 / 标签 芯片 ---------- */
+
+let NQ_CHIPS = { know: [], tags: [] };
+
+function splitChips(s) {
+  return String(s == null ? '' : s).split(/[、,，;；]+/).map(x => x.trim()).filter(Boolean);
+}
+
+function chipsHtml(kind) {
+  const addTxt = kind === 'know' ? '＋ 关联知识点' : '＋ 关联标签';
+  const chips = NQ_CHIPS[kind].map((v, i) =>
+    `<span class="qe-chip">${esc(v)}<i title="移除" onclick="qeChipDel('${kind}',${i})">×</i></span>`).join('');
+  return chips + `<button type="button" class="qe-add" onclick="qeChipAdd('${kind}',this)">${addTxt}</button>`;
+}
+
+function chipsRender(kind) {
+  const box = document.querySelector(`.qe-chipbox[data-kind="${kind}"]`);
+  if (box) box.innerHTML = chipsHtml(kind);
+}
+
+function qeChipDel(kind, i) {
+  NQ_CHIPS[kind].splice(i, 1);
+  chipsRender(kind);
+}
+
+function qeChipAdd(kind, btn) {
+  if (document.getElementById('qe-chip-input')) return;
+  const inp = document.createElement('input');
+  inp.id = 'qe-chip-input';
+  inp.className = 'qe-chip-input';
+  inp.placeholder = kind === 'know' ? '输入知识点后回车' : '输入标签后回车';
+  btn.replaceWith(inp);
+  inp.focus();
+  let done = false;
+  const commit = () => {
+    if (done) return;
+    done = true;
+    const v = inp.value.trim();
+    if (v && NQ_CHIPS[kind].indexOf(v) < 0) NQ_CHIPS[kind].push(v);
+    chipsRender(kind);
+  };
+  inp.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') { ev.preventDefault(); commit(); }
+    else if (ev.key === 'Escape') { done = true; chipsRender(kind); }
+  });
+  inp.addEventListener('blur', commit);
+}
+
+function diffOptionsHtml(q) {
+  const cur = (q && q.Difficulty) ? String(q.Difficulty) : '中等';
+  const preset = [['简单', '0.9（易）'], ['中等', '0.6（中）'], ['困难', '0.3（难）']];
+  const list = preset.map(([v, label]) => `<option value="${v}"${cur === v ? ' selected' : ''}>${label}</option>`);
+  if (cur && !preset.some(([v]) => v === cur)) list.push(`<option value="${esc(cur)}" selected>${esc(cur)}</option>`);
+  return list.join('');
 }
 
 let NQ_KEYS = [];
 
+const OPT_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+
+function optionRowHtml(key, text, on) {
+  return `<div class="opt-row${on ? ' on' : ''}" data-key="${key}" onclick="toggleOptKey('${key}')">
+    <span class="opt-badge">${key}</span>
+    <span class="opt-tick">✓</span>
+    <textarea class="opt-text" data-key="${key}" rows="2" style="resize:none" onclick="event.stopPropagation()" placeholder="选项内容，可粘贴截图">${esc(text || '')}</textarea>
+    <button type="button" class="opt-act" title="插入图片" onclick="event.stopPropagation();pickImageFor(this.closest('.opt-row').querySelector('.opt-text'))">图</button>
+    <button type="button" class="opt-del" title="删除该选项" onclick="event.stopPropagation();removeOptionRow(this)">×</button>
+  </div>`;
+}
+
 function optionRows(prefill) {
   const opts = prefill || [];
   const n = Math.max(4, opts.length);
-  const keys = 'ABCDEFGH'.split('').slice(0, n);
-  return keys.map((k, i) => {
+  return OPT_LETTERS.slice(0, n).map((k, i) => {
     const on = NQ_KEYS.indexOf(k) >= 0;
-    return `<div class="opt-pick ${on ? 'on' : ''}" data-key="${k}" onclick="toggleOptKey('${k}')">
-      <span class="opt-mark">${on ? '✓' : ''}</span>
-      <span class="opt-letter">${k}</span>
-      <textarea class="opt-text" data-key="${k}" rows="2" onclick="event.stopPropagation()" placeholder="选项内容">${esc(opts[i] ? opts[i].text : '')}</textarea>
-      <button class="btn mini" onclick="event.stopPropagation();pickImageFor(this.previousElementSibling)">图片</button>
-    </div>`;
+    return optionRowHtml(k, opts[i] ? opts[i].text : '', on);
   }).join('');
+}
+
+function addOptionRow() {
+  const box = $('#nq-opt-list');
+  if (!box) return;
+  const n = box.children.length;
+  if (n >= 26) { toast('选项已到上限 26 个'); return; }
+  const tmp = document.createElement('div');
+  tmp.innerHTML = optionRowHtml(OPT_LETTERS[n], '', false);
+  box.appendChild(tmp.firstElementChild);
+  const ta = box.lastElementChild.querySelector('.opt-text');
+  setupRichField(ta);
+  ta.focus();
+  refreshOptPicks();
+}
+
+function removeOptionRow(btn) {
+  const box = $('#nq-opt-list');
+  if (!box || box.children.length <= 2) { toast('至少保留两个选项'); return; }
+  const row = btn.closest('.opt-row');
+  if (row) row.remove();
+  reletterOptions();
+}
+
+/** 删除选项后重排字母，并同步正确答案标记 */
+function reletterOptions() {
+  const rows = $$('#nq-opt-list .opt-row');
+  const sel = [];
+  rows.forEach((r, i) => { if (NQ_KEYS.indexOf(r.dataset.key) >= 0) sel.push(i); });
+  rows.forEach((r, i) => {
+    const k = OPT_LETTERS[i];
+    r.dataset.key = k;
+    r.setAttribute('onclick', `toggleOptKey('${k}')`);
+    const badge = r.querySelector('.opt-badge');
+    if (badge) badge.textContent = k;
+    const ta = r.querySelector('.opt-text');
+    if (ta) ta.dataset.key = k;
+  });
+  NQ_KEYS = sel.map(i => OPT_LETTERS[i]);
+  refreshOptPicks();
 }
 
 function toggleOptKey(key) {
@@ -1548,30 +2267,32 @@ function toggleOptKey(key) {
 }
 
 function refreshOptPicks() {
-  $$('.opt-pick').forEach(row => {
+  $$('.opt-row').forEach(row => {
     const key = row.dataset.key;
     const on = NQ_KEYS.indexOf(key) >= 0;
     row.classList.toggle('on', on);
-    const mark = row.querySelector('.opt-mark');
-    if (mark) mark.textContent = on ? '✓' : '';
   });
   const hint = $('#nq-keys-hint');
   if (hint) {
     hint.textContent = NQ_KEYS.length
       ? ('已标记正确答案：' + NQ_KEYS.join('、'))
-      : '点选正确答案（单选一个，多选可多个）';
+      : '点选选项行左侧标记正确答案（单选一个，多选可多个）';
   }
 }
 
 /* ---------- 填空答案行 ---------- */
 
 function blankRowHtml(text, caseOn) {
-  return `<div class="blank-row">
-    <span class="blk-no">第 1 空</span>
-    <input class="blk-text" value="${esc(text || '')}" placeholder="同义答案用 ### 分隔，如 北京###北京市">
-    <label class="chk"><input type="checkbox" class="blk-case"${caseOn ? ' checked' : ''}> 忽略大小写</label>
-    <button class="btn mini danger" onclick="removeBlankRow(this)">删除</button>
+  return `<div class="bf-row blank-row">
+    <span class="bf-no blk-no">第 1 空</span>
+    <input class="blk-text" value="${esc(text || '')}" placeholder="标准答案；同一空多个可接受答案用 ### 分隔">
+    <button type="button" class="bf-aa${caseOn ? ' on' : ''}" title="忽略大小写（英文答案）" onclick="toggleBlankCase(this)">Aa</button>
+    <button type="button" class="bf-del" title="删除该空" onclick="removeBlankRow(this)">×</button>
   </div>`;
+}
+
+function toggleBlankCase(btn) {
+  btn.classList.toggle('on');
 }
 
 function renumberBlanks() {
@@ -1603,33 +2324,52 @@ function renderAnswerArea(q) {
   if (t === 'single' || t === 'multi') {
     const opts = (q && q.options) || [];
     NQ_KEYS = (a.keys || []).map(k => String(k).toUpperCase());
-    area.innerHTML = `<label class="hint">选项（可粘贴截图）</label>${optionRows(opts)}
-      <div class="hint" id="nq-keys-hint" style="margin-top:2px"></div>`;
+    area.innerHTML = `<div class="bf-list" id="nq-opt-list">${optionRows(opts)}</div>
+      <button type="button" class="bf-add" onclick="addOptionRow()">＋ 添加选项</button>
+      <div class="bf-sub" id="nq-keys-hint" style="margin-left:0"></div>`;
     area.querySelectorAll('.opt-text').forEach(el => setupRichField(el));
     refreshOptPicks();
   } else if (t === 'judge') {
     const k = (a.keys && a.keys[0]) || 'T';
-    area.innerHTML = `<div class="form-row"><label>正确答案</label>
-      <select id="nq-judge"><option value="T"${k === 'T' ? ' selected' : ''}>正确</option><option value="F"${k === 'F' ? ' selected' : ''}>错误</option></select></div>`;
+    area.innerHTML = `<div class="bf-list" id="nq-judge-list">
+        <div class="opt-row${k === 'T' ? ' on' : ''}" data-key="T" onclick="pickJudge('T')">
+          <span class="opt-badge">T</span><span class="opt-tick">✓</span><span class="opt-label">正确</span></div>
+        <div class="opt-row${k === 'F' ? ' on' : ''}" data-key="F" onclick="pickJudge('F')">
+          <span class="opt-badge">F</span><span class="opt-tick">✓</span><span class="opt-label">错误</span></div>
+      </div>
+      <input type="hidden" id="nq-judge" value="${k}">
+      <div class="bf-sub">点选正确的判断结果</div>`;
   } else if (t === 'fill') {
     const blanks = a.blanks || [];
     const cases = a.ignoreCase || [];
     const legacyCase = !!q && !a.ignoreCase; // 旧题没有该字段，判分时按忽略大小写，这里保持一致
     const rowsHtml = (blanks.length ? blanks : ['']).map((b, i) =>
       blankRowHtml(Array.isArray(b) ? b.join('###') : String(b || ''), legacyCase ? true : !!cases[i])).join('');
-    area.innerHTML = `<label class="hint">每行一个空；同义答案用 ### 分隔（如 北京###北京市）。</label>
-      <div id="nq-blank-rows">${rowsHtml}</div>
-      <div class="rich-tools" style="margin-top:8px"><button class="btn mini" onclick="addBlankRow('')">添加一个空</button></div>
-      <label class="chk" style="display:flex;margin-top:12px;gap:6px;align-items:center">
-        <input type="checkbox" id="nq-ignore-order"${a.ignoreOrder ? ' checked' : ''}>
-        忽略空顺序</label>`;
+    area.innerHTML = `<div class="bf-list" id="nq-blank-rows">${rowsHtml}</div>
+      <button type="button" class="bf-add" onclick="addBlankRow('')">＋ 添加更多</button>
+      <div class="bf-check">
+        <label class="bf-chk"><input type="checkbox" id="nq-manual"${a.manual ? ' checked' : ''}> 将本题设为主观题</label>
+        <div class="bf-sub">设为主观题后需教师手动批阅，该题不再自动判分</div>
+      </div>
+      <div class="bf-check">
+        <label class="bf-chk"><input type="checkbox" id="nq-ignore-order"${a.ignoreOrder ? ' checked' : ''}> 学生作答每空答案顺序打乱也判正确</label>
+        <div class="bf-sub">如：题目答案是“第 1 空：1，第 2 空：2”，学生作答是“第 1 空：2，第 2 空：1”也判正确</div>
+        <div class="bf-note">1. 一个空有多种答案时请用 ### 隔开，如：答案一###答案二<br>2. 若试题答案是数字，可设置范围，两个数字之间用 ~，如：1~9，学生填写 1 到 9 之间的数字都算正确（包括 1 和 9）</div>
+      </div>`;
+    renumberBlanks();
   } else {
-    area.innerHTML = `<label class="hint">参考答案（主观题人工评分，可留空）</label>
-      <textarea id="nq-ref" rows="3" style="${ta}">${esc(a.reference || '')}</textarea>
-      <div class="rich-tools"><button class="btn mini" onclick="pickImageFor('#nq-ref')">插入图片</button>
-        <span class="hint">可粘贴截图</span></div>
-      <div class="rich-prev" id="nq-ref-prev"></div>`;
-    setupRichField($('#nq-ref'), $('#nq-ref-prev'));
+    area.innerHTML = `<div class="qe-editor" style="margin-top:22px">
+        <div class="qe-toolbar">
+          <button type="button" class="qt" title="插入图片（也可直接粘贴截图）" onclick="pickImageFor('#nq-ref')">图片</button>
+          <button type="button" class="qt" title="打开画板手写作图，保存后插入为图片" onclick="openBoard('#nq-ref')">画板</button>
+          <button type="button" class="qt" title="插入答题横线" onclick="qeInsertRef('______')">＿ 答题横线</button>
+          <span class="qt-sep"></span>
+          <span class="qt" style="cursor:default;color:#9aa1ab">本题由教师人工评分</span>
+        </div>
+        <textarea id="nq-ref" class="qe-stem" style="min-height:150px" placeholder="参考答案（可留空）">${esc(a.reference || '')}</textarea>
+      </div>
+      <div class="bf-sub">参考答案在评卷页展示给教师，学生作答时不可见</div>`;
+    setupRichField($('#nq-ref'), null);
   }
 }
 
@@ -1642,8 +2382,8 @@ async function saveQuestion(id) {
     display: $('#nq-display').value.trim() || undefined,
     folderId: Number($('#nq-folder').value || 0),
     difficulty: $('#nq-diff').value,
-    knowledge: $('#nq-know').value.trim(),
-    tags: $('#nq-tags').value.trim(),
+    knowledge: NQ_CHIPS.know.join('、'),
+    tags: NQ_CHIPS.tags.join('、'),
     analysis: $('#nq-analysis').value.trim()
   };
   if (!body.stem) { toast('题干不能为空'); return; }
@@ -1664,12 +2404,14 @@ async function saveQuestion(id) {
       const alts = txt.split('###').map(s => s.trim()).filter(Boolean);
       if (!alts.length) bad = true;
       blanks.push(alts.length > 1 ? alts : (alts[0] || ''));
-      cases.push(r.querySelector('.blk-case').checked);
+      const aa = r.querySelector('.bf-aa');
+      cases.push(!aa || aa.classList.contains('on'));
     });
     if (!rows.length || bad) { toast('每个空都要填写答案。'); return; }
     body.blanks = blanks;
     body.ignoreCase = cases;
     body.ignoreOrder = $('#nq-ignore-order').checked;
+    body.manual = $('#nq-manual').checked;
   } else {
     body.reference = $('#nq-ref').value.trim();
     body.options = [];
@@ -3087,7 +3829,9 @@ function renderMonitor(d) {
   }
   const s = (d && d.session) || {};
   MONITOR_STATUS = String(s.Status || '');
+  MONITOR_SESSION = s;
   MONITOR_DATA = (d && d.list) || [];
+  renderMonitorHold();
   renderMonitorTable();
 }
 
@@ -3157,17 +3901,24 @@ function renderMonitorTable() {
     let state = Number(s.Absent) ? '<span class="badge bad">缺考</span>'
       : (s.Submitted ? '<span class="badge ok">已交卷</span>'
       : (s.LastSeen ? '<span class="badge warn">作答中</span>' : '<span class="badge">未登录</span>'));
+    if (Number(s.Lost || 0)) state = '<span class="badge bad">已判失联</span>';
+    else if (isOfflineRow(s)) state = '<span class="badge bad">失联 ' + fmtGap(s.OfflineSec) + '</span>';
     if (locked) {
       const manual = String(s.LockReason || '') === '监考教师停考';
       state += ' <span class="badge bad">' + (manual ? '已停考' : '已锁定') + '</span>';
     }
-    let op = '<span class="hint">—</span>';
+    let op = '';
+    if (canToggle && id && isJudgeableOffline(s)) {
+      op += `<button class="btn mini" onclick="judgeLost(${id},'submit')" title="按交卷处理：用服务端已收到的作答判分归档">按交卷</button>
+             <button class="btn mini danger" onclick="judgeLost(${id},'lost')" title="按失联处理：标记失联，按已收作答判分">按失联</button> `;
+    }
     if (canToggle && id) {
       const label = busy ? '处理中' : (locked ? '继续' : '停考');
       const cls = locked ? 'primary' : 'danger';
       const title = locked ? '解除锁定，恢复该生答题' : '锁定该生客户端，暂停答题';
-      op = `<button class="btn mini ${cls}" ${busy ? 'disabled' : ''} title="${title}" onclick="setStudentLock(${id},${locked ? 0 : 1})">${label}</button>`;
+      op += `<button class="btn mini ${cls}" ${busy ? 'disabled' : ''} title="${title}" onclick="setStudentLock(${id},${locked ? 0 : 1})">${label}</button>`;
     }
+    if (!op) op = '<span class="hint">—</span>';
     return `<tr class="${rowCls}">
       <td>${codeHtml}</td><td>${nameHtml}</td><td>${esc(s.Major || '')}</td><td>${esc(s.ClassName || '')}</td>
       <td>${state}</td>
@@ -3180,8 +3931,143 @@ function renderMonitorTable() {
   $('#monitor-list').innerHTML = `<table><thead><tr><th>学号</th><th>姓名</th><th>专业</th><th>班级</th><th>状态</th><th>已答题数</th><th>违规记录</th><th>得分</th><th>最后心跳</th><th>操作</th></tr></thead><tbody>${rows || `<tr><td colspan="10" class="empty">${empty}</td></tr>`}</tbody></table>`;
 }
 
-async function openStudentBehaviors(studentId) {
-  studentId = Number(studentId || 0);
+// ==================== 断联挂起与失联判决 ====================
+
+function monitorUnsubmitted() {
+  return (MONITOR_DATA || []).filter(s => !Number(s.Submitted || 0) && !Number(s.Absent || 0));
+}
+
+/* 已失联：未交卷、未缺考，且（已被教师判为失联，或超过 60 秒没有心跳） */
+function isOfflineRow(s) {
+  return !Number(s.Submitted || 0) && !Number(s.Absent || 0)
+    && (Number(s.Lost || 0) > 0 || Number(s.OfflineSec || 0) > 60);
+}
+
+/* 还等着教师判决的失联考生：已失联但尚未判决 */
+function isJudgeableOffline(s) {
+  return isOfflineRow(s) && !Number(s.Lost || 0);
+}
+
+function fmtGap(sec) {
+  sec = Number(sec || 0);
+  if (sec <= 0) return '—';
+  if (sec < 60) return sec + ' 秒';
+  const m = Math.floor(sec / 60);
+  if (m < 60) return m + ' 分钟';
+  return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分';
+}
+
+function renderMonitorHold() {
+  const el = $('#monitor-hold');
+  if (!el) return;
+  const s = MONITOR_SESSION || {};
+  const pending = Number(s.EndPending || 0) > 0;
+  const unsub = monitorUnsubmitted();
+  const offline = unsub.filter(isOfflineRow);
+  const judgeable = unsub.filter(isJudgeableOffline);
+  // 全部未交卷者都已失联、且还有人等着判决时，才给统一处理的入口
+  const allOffline = unsub.length > 0 && offline.length === unsub.length && judgeable.length > 0;
+
+  const sig = (pending ? 1 : 0) + '|' + unsub.length + '|' + offline.length + '|' + judgeable.length + '|' + String(s.EndHoldReason || '');
+  if (el.dataset.sig === sig) return; // 只在不改变内容时保留输入框里已填的数字
+  el.dataset.sig = sig;
+
+  let html = '';
+  if (pending) {
+    html += `<div class="mh-row"><b class="mh-title">服务端中断，原结束时间已作废</b>
+      <span class="hint">${esc(s.EndHoldReason || '')}${s.EndHoldSince ? '，恢复于 ' + esc(s.EndHoldSince) : ''}</span></div>
+      <div class="mh-row hint">在你确定新的结束时间之前，所有客户端保持可作答，不会自动收卷。</div>
+      <div class="mh-row">
+        <label>再延长 <input id="mh-minutes" class="w80" type="number" min="1" max="600" value="30"> 分钟</label>
+        <button class="btn primary" onclick="holdExtend()">确定延长</button>
+        <label>或指定结束时刻 <input id="mh-endat" type="datetime-local" class="w220"></label>
+        <button class="btn primary" onclick="holdEndAt()">确定时刻</button>
+        <button class="btn" onclick="holdFinish()">按已收到的作答直接收卷</button>
+      </div>`;
+  }
+  if (offline.length) {
+    html += `<div class="mh-row"><b class="mh-title">未交卷 ${unsub.length} 人，其中 ${offline.length} 人已失联</b>
+      <span class="hint">超过 60 秒没有心跳且未交卷即判为失联。请先确认是大面积断网还是个别关机。</span></div>`;
+    if (allOffline) {
+      html += `<div class="mh-row hint">全部未交卷的客户端都已失联，可以统一处理：</div>
+        <div class="mh-row">
+          <button class="btn" onclick="judgeAllLost('submit')">全部按交卷处理</button>
+          <button class="btn danger" onclick="judgeAllLost('lost')">全部按失联处理</button>
+        </div>`;
+    }
+  }
+  if (!html) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+  el.classList.remove('hidden');
+  el.innerHTML = html;
+}
+
+async function holdExtend() {
+  const el = $('#mh-minutes');
+  const min = Number((el && el.value) || 0);
+  if (!(min >= 1 && min <= 600)) { toast('请输入 1～600 分钟'); return; }
+  if (!confirm(`确定把本场考试再延长 ${min} 分钟？\n确定后断联挂起解除，所有客户端恢复计时。`)) return;
+  try {
+    await api('/api/session/extend', { sessionId: MONITOR_ID, minutes: min });
+    toast('已延长 ' + min + ' 分钟');
+    await loadMonitor();
+  } catch (e) { toast(e.message); }
+}
+
+async function holdEndAt() {
+  const el = $('#mh-endat');
+  const v = String((el && el.value) || '').trim();
+  if (!v) { toast('请选择结束时刻'); return; }
+  const at = v.replace('T', ' ');
+  if (!confirm(`确定把结束时间定为 ${at}？\n确定后断联挂起解除，所有客户端按新时间计时。`)) return;
+  try {
+    await api('/api/session/endat', { sessionId: MONITOR_ID, endAt: at + (at.length === 16 ? ':00' : '') });
+    toast('已设置结束时间');
+    await loadMonitor();
+  } catch (e) { toast(e.message); }
+}
+
+async function holdFinish() {
+  if (!confirm('立即收卷？\n将按服务端已收到的作答判分并归档，未作答部分按未答处理。')) return;
+  try {
+    await api('/api/session/finish', { sessionId: MONITOR_ID });
+    toast('已收卷');
+    await loadMonitor();
+  } catch (e) { toast(e.message); }
+}
+
+function lostEvidenceText(s) {
+  return `学号 ${s.Code}　${s.Name}\n最后在线：${s.LastSeen || '从未上线'}\n已答：${s.Answered} 题`;
+}
+
+async function judgeLost(studentId, action) {
+  const s = (MONITOR_DATA || []).find(x => Number(x.StudentId) === Number(studentId));
+  if (!s) return;
+  const label = action === 'submit' ? '按交卷处理' : '按失联处理';
+  const tail = action === 'submit'
+    ? '将用服务端已收到的作答判分并归档，同时下发清除指令。'
+    : '将标记为失联，按已收到的作答判分，违规记录不追加，本机证据保留。';
+  if (!confirm(`对 ${s.Name} 执行「${label}」？\n\n${lostEvidenceText(s)}\n\n${tail}`)) return;
+  try {
+    await api('/api/session/lost', { sessionId: MONITOR_ID, studentId, action });
+    toast('已' + label);
+    await loadMonitor();
+  } catch (e) { toast(e.message); }
+}
+
+async function judgeAllLost(action) {
+  const rows = monitorUnsubmitted().filter(isJudgeableOffline);
+  if (!rows.length) return;
+  const label = action === 'submit' ? '按交卷处理' : '按失联处理';
+  const detail = rows.slice(0, 8).map(r => `${r.Code} ${r.Name}（已答 ${r.Answered} 题，最后在线 ${r.LastSeen || '—'}）`).join('\n');
+  if (!confirm(`对全部 ${rows.length} 名失联考生执行「${label}」？\n\n${detail}${rows.length > 8 ? '\n…' : ''}\n\n${action === 'submit' ? '全部按已收到的作答判分归档。' : '全部标记失联，按已收到的作答判分，不追加违规。'}`)) return;
+  try {
+    const res = await api('/api/session/lost', { sessionId: MONITOR_ID, action, studentIds: rows.map(r => Number(r.StudentId)) });
+    toast((res && res.msg) || '已处理');
+    await loadMonitor();
+  } catch (e) { toast(e.message); }
+}
+
+async function openStudentBehaviors(studentId) {  studentId = Number(studentId || 0);
   if (!MONITOR_ID || !studentId) return;
   MONITOR_BEHAVIOR_STUDENT = studentId;
   MONITOR_BEHAVIOR_CACHE = {};
@@ -3346,7 +4232,7 @@ function renderReviewStudents(list, alreadySorted) {
   $('#rv-students').innerHTML = RV_STUDENTS.map(s =>
     `<div class="stu" data-code="${esc(s.Code)}" onclick="openSheet('${esc(s.Code)}',this)">
        <div class="stu-name">${esc(s.Code)} ${esc(s.Name)}</div>
-       <div class="stu-meta"><span class="hint">${fmtScore(s.TotalScore)}</span>${Number(s.Absent) ? '<span class="badge bad">缺考</span>' : (s.Reviewed ? '<span class="badge ok">已评阅</span>' : (s.Submitted ? '<span class="badge warn">待评阅</span>' : '<span class="badge">未交卷</span>'))}</div></div>`).join('') || '<div class="empty">无考生</div>';
+       <div class="stu-meta"><span class="hint">${fmtScore(s.TotalScore)}</span>${Number(s.Absent) ? '<span class="badge bad">缺考</span>' : (s.Reviewed ? '<span class="badge ok">已评阅</span>' : (s.Submitted ? '<span class="badge warn">待评阅</span>' : '<span class="badge">未交卷</span>'))}${Number(s.Lost) ? '<span class="badge bad" title="该生未正常交卷（断联/失联后被判决），成绩仅供参考">未正常交卷·仅供参考</span>' : ''}</div></div>`).join('') || '<div class="empty">无考生</div>';
   $$('.stu').forEach(x => { if (x.dataset.code === CUR_STUDENT) x.classList.add('active'); });
   renderReviewSummary();
 }
@@ -3613,10 +4499,14 @@ async function openSheet(code, el) {
       ${scoreSliderHtml(it)}
     </div>`).join('');
   RV_SHEET = d;
+  const lostRow = (RV_STUDENTS || []).find(x => String(x.Code) === String(d.student.Code));
+  const lostNote = lostRow && Number(lostRow.Lost)
+    ? `<div class="rv-lost-note">未正常交卷，仅供参考：该生断联（或断电离开）后被教师按交卷/失联处理，本卷按服务端已收到的作答判分，可能少于其实际作答。</div>`
+    : '';
   $('#rv-sheet').innerHTML = `<div class="card-head"><h2>${esc(d.student.Name)}（${esc(d.student.Code)}）</h2>
       <div class="btn-row">
         <span class="badge" id="rv-badge"></span>
-      </div></div>${cards || '<div class="empty">无题目</div>'}`;
+      </div></div>${lostNote}${cards || '<div class="empty">无题目</div>'}`;
   const submitBar = $('#rv-submit-bar');
   if (submitBar) {
     submitBar.classList.remove('hidden');

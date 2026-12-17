@@ -24,6 +24,14 @@ namespace ScoreProbe
                 "{\"blanks\":[\"color\"]}", 5m);
             Run("5 旧数据顺序不可颠倒", "{\"blanks\":[\"北京\",\"上海\"]}",
                 "{\"blanks\":[\"上海\",\"北京\"]}", 10m);
+            Run("6 设为主观题不自动判分", "{\"blanks\":[\"北京\"],\"ignoreCase\":[true],\"ignoreOrder\":false,\"manual\":true}",
+                "{\"blanks\":[\"北京\"]}", 10m);
+            Run("7 数字区间 1~9 命中", "{\"blanks\":[\"1~9\"],\"ignoreCase\":[true],\"ignoreOrder\":false}",
+                "{\"blanks\":[\"7\"]}", 10m);
+            Run("8 数字区间 1~9 越界", "{\"blanks\":[\"1~9\"],\"ignoreCase\":[true],\"ignoreOrder\":false}",
+                "{\"blanks\":[\"12\"]}", 10m);
+            Run("9 数字区间端点 9", "{\"blanks\":[\"1~9\"],\"ignoreCase\":[true],\"ignoreOrder\":false}",
+                "{\"blanks\":[\"9\"]}", 10m);
         }
     }
 }

@@ -17,6 +17,7 @@ namespace ExamSystem.Server
             switch (path)
             {
                 case "/api/client/connect": ClientConnect(ctx); return;
+                case "/api/client/resume": ClientResume(ctx); return;
                 case "/api/client/state": ClientState(ctx); return;
                 case "/api/client/paper": ClientPaper(ctx); return;
                 case "/api/client/answer": ClientAnswer(ctx); return;
@@ -47,11 +48,13 @@ namespace ExamSystem.Server
             var studentCode = Conv.Get<string>(b, "studentCode", "");
             var pwd = Conv.Get<string>(b, "pwd", "");
             var machine = Conv.Get<string>(b, "machine", "");
+            var machineId = Conv.Get<string>(b, "machineId", "");
+            if (ExamSystem.Common.TextCompat.IsBlank(machineId)) machineId = machine;
 
             var info = ExamCode.Decode(code);
             if (info == null) { Fail(ctx, "考试码无效，请检查输入（每位字符都要正确）"); return; }
 
-            var sess = Db.Query("SELECT Id,Name,Status,Code FROM Sessions WHERE Id=@p0", info.Session);
+            var sess = Db.Query("SELECT Id,Name,Status,Code,COALESCE(CodeGen,0) CodeGen FROM Sessions WHERE Id=@p0", info.Session);
             if (sess.Count == 0) { Fail(ctx, "该考试码不属于任何考试"); return; }
             var st = Db.Val<string>(sess[0], "Status");
             if (st == "finished" || st == "archived" || st == "cleared") { Fail(ctx, "本次考试已结束"); return; }
@@ -102,10 +105,21 @@ namespace ExamSystem.Server
                 Db.Exec(c, "UPDATE SessionStudents SET LastSeen=GETDATE(), MachineName=@p0, Status=CASE WHEN Status='joined' THEN 'online' ELSE Status END WHERE SessionId=@p1 AND StudentId=@p2",
                     machine, info.Session, studentId);
 
+            // 本场次续期凭证：只对本场次、本机有效；服务端重启丢掉内存令牌后，客户端凭它静默换新令牌。
+            var resumeKey = Guid.NewGuid().ToString("N");
+            int codeGen = Db.Val<int>(sess[0], "CodeGen");
+            using (var c = Db.OpenMain())
+                Db.Exec(c, @"INSERT INTO ClientResume(SessionId,StudentId,Key,MachineId,CodeGen,IssuedAt,LastUsedAt,Revoked)
+                    VALUES(@p0,@p1,@p2,@p3,@p4,GETDATE(),NULL,0)
+                    ON CONFLICT(SessionId,StudentId) DO UPDATE SET Key=excluded.Key,MachineId=excluded.MachineId,
+                        CodeGen=excluded.CodeGen,IssuedAt=excluded.IssuedAt,LastUsedAt=NULL,Revoked=0",
+                    info.Session, studentId, resumeKey, machineId, codeGen);
+
             Db.Log("考生接入 考试" + info.Session + " " + studentCode + " 机器" + machine);
             Ok(ctx, new Dictionary<string, object>
             {
                 { "token", token },
+                { "resumeKey", resumeKey },
                 { "sessionId", info.Session },
                 { "sessionName", Db.Val<string>(sess[0], "Name") },
                 { "studentName", Db.Val<string>(stu[0], "Name") },
@@ -114,6 +128,75 @@ namespace ExamSystem.Server
                 { "status", st },
                 { "loginAnomaly", loginBehaviorId > 0 },
                 { "loginBehaviorId", loginBehaviorId }
+            });
+        }
+
+        /// <summary>
+        /// 令牌续期：只认「本场次 + 本考生 + 本机 + 未重新开始（CodeGen）」的凭证。
+        /// 服务端重启导致令牌失效时，客户端凭它静默换新令牌，不弹窗、不回登录页。
+        /// </summary>
+        private static void ClientResume(HttpListenerContext ctx)
+        {
+            var b = Body(ctx);
+            int sessionId = Conv.Get<int>(b, "sessionId", 0);
+            var studentCode = Conv.Get<string>(b, "studentCode", "");
+            var key = Conv.Get<string>(b, "resumeKey", "");
+            var machineId = Conv.Get<string>(b, "machineId", "");
+
+            if (sessionId <= 0 || ExamSystem.Common.TextCompat.IsBlank(studentCode) || ExamSystem.Common.TextCompat.IsBlank(key))
+            { Fail(ctx, "续期凭证不完整", 401); return; }
+
+            var sess = Db.Query("SELECT Id,Name,Status,COALESCE(CodeGen,0) CodeGen FROM Sessions WHERE Id=@p0", sessionId);
+            if (sess.Count == 0) { Fail(ctx, "考试已不存在", 401); return; }
+            var st = Db.Val<string>(sess[0], "Status");
+            if (st == "archived" || st == "cleared") { Fail(ctx, "本次考试已结束", 401); return; }
+            int codeGen = Db.Val<int>(sess[0], "CodeGen");
+
+            var stu = Db.Query("SELECT st.Id,st.Name,COALESCE(cl.Name,st.ClassName) ClassName FROM Students st LEFT JOIN Classes cl ON cl.Id=st.ClassId WHERE st.Code=@p0", studentCode);
+            if (stu.Count == 0) { Fail(ctx, "考生账号不存在", 401); return; }
+            int studentId = Db.Val<int>(stu[0], "Id");
+
+            var ss = Db.Query("SELECT COALESCE(Absent,0) Absent,COALESCE(Submitted,0) Submitted,COALESCE(Lost,0) Lost FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+            if (ss.Count == 0) { Fail(ctx, "你不在本次考试的名单内", 401); return; }
+            if (Db.Val<int>(ss[0], "Absent") != 0) { Fail(ctx, "你已缺考，本次考试不能再登录", 401); return; }
+            if (Db.Val<int>(ss[0], "Lost") != 0) { Fail(ctx, "本次考试已按失联处理，请与监考教师确认", 401); return; }
+
+            var rows = Db.Query("SELECT Key,MachineId,COALESCE(CodeGen,0) CodeGen,COALESCE(Revoked,0) Revoked FROM ClientResume WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+            if (rows.Count == 0) { Fail(ctx, "续期凭证已失效，请重新登录", 401); return; }
+            if (Db.Val<int>(rows[0], "Revoked") != 0) { Fail(ctx, "本次考试的登录已作废，请重新登录", 401); return; }
+            if (!string.Equals(Db.Val<string>(rows[0], "Key"), key, StringComparison.Ordinal)) { Fail(ctx, "续期凭证不正确，请重新登录", 401); return; }
+            if (Db.Val<int>(rows[0], "CodeGen") != codeGen) { Fail(ctx, "本次考试已重新开始，请使用新考试码登录", 401); return; }
+            var storedMachine = Db.Val<string>(rows[0], "MachineId");
+            if (!ExamSystem.Common.TextCompat.IsBlank(storedMachine) && !ExamSystem.Common.TextCompat.IsBlank(machineId)
+                && !string.Equals(storedMachine, machineId, StringComparison.OrdinalIgnoreCase))
+            { Fail(ctx, "必须在开考时使用的那台考试机上继续作答", 401); return; }
+
+            var token = Auth.Issue(new TokenInfo
+            {
+                Role = "student",
+                SessionId = sessionId,
+                StudentId = studentId,
+                StudentCode = studentCode,
+                Name = Db.Val<string>(stu[0], "Name")
+            });
+
+            using (var c = Db.OpenMain())
+            {
+                Db.Exec(c, "UPDATE ClientResume SET LastUsedAt=GETDATE() WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+                Db.Exec(c, "UPDATE SessionStudents SET LastSeen=GETDATE(), LastResumeAt=GETDATE(), OfflineFrom=NULL, Status=CASE WHEN Status='joined' THEN 'online' ELSE Status END WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+            }
+
+            Db.Log("考生续期 考试" + sessionId + " " + studentCode + " 机器" + machineId);
+            Ok(ctx, new Dictionary<string, object>
+            {
+                { "token", token },
+                { "resumed", true },
+                { "sessionId", sessionId },
+                { "sessionName", Db.Val<string>(sess[0], "Name") },
+                { "studentName", Db.Val<string>(stu[0], "Name") },
+                { "studentCode", studentCode },
+                { "className", Db.Val<string>(stu[0], "ClassName") },
+                { "status", st }
             });
         }
 
@@ -153,12 +236,18 @@ namespace ExamSystem.Server
             var t = StudentToken(ctx);
             if (t == null) return;
 
-            var sess = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,COALESCE(PausedRemainingSec,-1) PausedRemainingSec,COALESCE(CheatMonitorEnabled,1) CheatMonitorEnabled,CheatMonitorOptions FROM Sessions WHERE Id=@p0", t.SessionId);
+            var sess = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,COALESCE(PausedRemainingSec,-1) PausedRemainingSec,COALESCE(CheatMonitorEnabled,1) CheatMonitorEnabled,CheatMonitorOptions,COALESCE(EndPending,0) EndPending FROM Sessions WHERE Id=@p0", t.SessionId);
             if (sess.Count == 0) { Fail(ctx, "考试已不存在"); return; }
             var st = Db.Val<string>(sess[0], "Status");
+            bool endPending = Db.Val<int>(sess[0], "EndPending") != 0;
             int remaining = -1;
             var endAtS = Db.Val<string>(sess[0], "EndAt");
-            if (st == "running" && !string.IsNullOrEmpty(endAtS))
+            if (endPending)
+            {
+                // 服务端中断过、结束时间等待教师确定：一律按“计时归零但仍可作答”下发
+                remaining = 0;
+            }
+            else if (st == "running" && !string.IsNullOrEmpty(endAtS))
             {
                 var end = DateTime.Parse(endAtS);
                 remaining = Math.Max(0, (int)(end - DateTime.Now).TotalSeconds);
@@ -180,6 +269,7 @@ namespace ExamSystem.Server
                 { "cheatOptions", CheatCatalog.KeysFromCsv(sess.Count > 0 ? Db.Val<string>(sess[0], "CheatMonitorOptions") : null) },
                 { "sessionName", Db.Val<string>(sess[0], "Name") },
                 { "remaining", remaining },
+                { "endPending", endPending },
                 { "mode", Db.Val<string>(sess[0], "Mode") },
                 { "startAt", Db.Val<string>(sess[0], "StartAt") },
                 { "submitted", ss.Count > 0 ? ss[0]["Submitted"] : false },
@@ -201,7 +291,7 @@ namespace ExamSystem.Server
             var t = StudentToken(ctx);
             if (t == null) return;
 
-            var sess = Db.Query("SELECT Status,EndAt,Name,ShuffleSmall,ShuffleOptions FROM Sessions WHERE Id=@p0", t.SessionId);
+            var sess = Db.Query("SELECT Status,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,Name,ShuffleSmall,ShuffleOptions FROM Sessions WHERE Id=@p0", t.SessionId);
             if (sess.Count == 0) { Fail(ctx, "考试已不存在"); return; }
             if (Db.Val<string>(sess[0], "Status") != "running") { Fail(ctx, "本次考试尚未开始或已结束"); return; }
 
@@ -209,7 +299,8 @@ namespace ExamSystem.Server
             var ss = Db.Query("SELECT Seed FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", t.SessionId, t.StudentId);
             if (ss.Count > 0) seed = Db.Val<int>(ss[0], "Seed");
 
-            var snaps = Db.Query("SELECT QuestionId,Seq,QType,DisplayName,SectionName,Stem,OptionsJson,Score FROM Snapshots WHERE SessionId=@p0 ORDER BY Seq", t.SessionId);
+            // AnswerJson 只用于在服务端统计填空题的空数，不会写入下发给客户端的问题对象
+            var snaps = Db.Query("SELECT QuestionId,Seq,QType,DisplayName,SectionName,Stem,OptionsJson,AnswerJson,Score FROM Snapshots WHERE SessionId=@p0 ORDER BY Seq", t.SessionId);
             // 大题顺序永远按试卷结构一致；小题可按考试设置在大题内随机，跨大题绝不重排
             bool shuffleSmall = Db.Val<bool>(sess[0], "ShuffleSmall");
             bool shuffleOptions = Db.Val<bool>(sess[0], "ShuffleOptions");
@@ -267,6 +358,8 @@ namespace ExamSystem.Server
                 { "sessionName", Db.Val<string>(sess[0], "Name") },
                 { "questions", list },
                 { "remaining", remaining },
+                { "startAt", Db.Val<string>(sess[0], "StartAt") },
+                { "endAt", Db.Val<string>(sess[0], "EndAt") },
                 { "answered", answers.Count }
             });
         }

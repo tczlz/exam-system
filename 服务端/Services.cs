@@ -159,6 +159,12 @@ namespace ExamSystem.Server
 
             if (qtype == "fill")
             {
+                // 题目被设为主观题：不自动判分，交教师人工批阅
+                if (std.ContainsKey("manual") && Convert.ToBoolean(std["manual"]))
+                {
+                    note = "主观题待人工评分";
+                    return 0m;
+                }
                 // 标准答案：blanks[i] 是该空的等价答案列表；ignoreCase[i] 该空是否忽略大小写；ignoreOrder 整题是否忽略空顺序
                 var stdRaw = new System.Collections.Generic.List<string[]>();
                 if (std.ContainsKey("blanks"))
@@ -196,6 +202,11 @@ namespace ExamSystem.Server
                     if (v.Length == 0) return false;
                     foreach (var s in stdRaw[si])
                         if (N(s, caseFor(si)) == v) return true;
+                    // 数字区间答案：如标准答案写 1~9，学生填 1 至 9 之间的数都算对（含端点）
+                    decimal lo, hi, num;
+                    if (decimal.TryParse(v, out num))
+                        foreach (var s in stdRaw[si])
+                            if (RangeHit(s, num, out lo, out hi)) return true;
                     return false;
                 };
 
@@ -224,6 +235,19 @@ namespace ExamSystem.Server
                 return Round1(per * ok);
             }
             return 0m;
+        }
+
+        /// <summary>区间答案匹配：标准答案形如 1~9（含端点），学生答案落在区间内即算对</summary>
+        private static bool RangeHit(string std, decimal value, out decimal lo, out decimal hi)
+        {
+            lo = hi = 0m;
+            if (string.IsNullOrEmpty(std)) return false;
+            var m = System.Text.RegularExpressions.Regex.Match(std.Trim(), @"^(-?\d+(?:\.\d+)?)\s*[~～]\s*(-?\d+(?:\.\d+)?)$");
+            if (!m.Success) return false;
+            if (!decimal.TryParse(m.Groups[1].Value, out lo)) return false;
+            if (!decimal.TryParse(m.Groups[2].Value, out hi)) return false;
+            if (lo > hi) { var t = lo; lo = hi; hi = t; }
+            return value >= lo && value <= hi;
         }
 
         /// <summary>答案规范化：去空白与全角标点；ignoreCase 为 false 时保留大小写</summary>

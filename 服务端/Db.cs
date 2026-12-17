@@ -47,6 +47,29 @@ namespace ExamSystem.Server
             catch (Exception ex) { Log("自动归档字段迁移失败: " + ex.Message); }
             try { using (var c = OpenBak()) MigrateSessionArchive(c); }
             catch (Exception ex) { Log("备份库自动归档字段迁移失败: " + ex.Message); }
+            try { using (var c = OpenMain()) MigrateOffline(c); }
+            catch (Exception ex) { Log("断联字段迁移失败: " + ex.Message); }
+            try { using (var c = OpenBak()) MigrateOffline(c); }
+            catch (Exception ex) { Log("备份库断联字段迁移失败: " + ex.Message); }
+        }
+
+        /// <summary>断联续传相关字段（旧库升级）</summary>
+        private static void MigrateOffline(SQLiteConnection c)
+        {
+            var cols = new HashSet<string>();
+            foreach (var r in Query(c, "PRAGMA table_info(Sessions)"))
+                cols.Add(Val<string>(r, "name"));
+            if (!cols.Contains("EndPending")) Exec(c, "ALTER TABLE Sessions ADD COLUMN EndPending INTEGER NOT NULL DEFAULT 0");
+            if (!cols.Contains("EndHoldSince")) Exec(c, "ALTER TABLE Sessions ADD COLUMN EndHoldSince TEXT NULL");
+            if (!cols.Contains("EndHoldReason")) Exec(c, "ALTER TABLE Sessions ADD COLUMN EndHoldReason TEXT NULL");
+
+            var scols = new HashSet<string>();
+            foreach (var r in Query(c, "PRAGMA table_info(SessionStudents)"))
+                scols.Add(Val<string>(r, "name"));
+            if (!scols.Contains("Lost")) Exec(c, "ALTER TABLE SessionStudents ADD COLUMN Lost INTEGER NOT NULL DEFAULT 0");
+            if (!scols.Contains("LostAt")) Exec(c, "ALTER TABLE SessionStudents ADD COLUMN LostAt TEXT NULL");
+            if (!scols.Contains("OfflineFrom")) Exec(c, "ALTER TABLE SessionStudents ADD COLUMN OfflineFrom TEXT NULL");
+            if (!scols.Contains("LastResumeAt")) Exec(c, "ALTER TABLE SessionStudents ADD COLUMN LastResumeAt TEXT NULL");
         }
 
         private static void EnsureDbFile(string conn)
@@ -268,6 +291,10 @@ namespace ExamSystem.Server
             "CREATE TABLE IF NOT EXISTS SessionArchives(Id INTEGER PRIMARY KEY AUTOINCREMENT, SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, Phase TEXT NOT NULL, Path TEXT NOT NULL, Sha256 TEXT NULL, AnsweredCount INTEGER NULL, CreatedAt TEXT DEFAULT (datetime('now','localtime')))",
             "CREATE TABLE IF NOT EXISTS SessionNotices(Id INTEGER PRIMARY KEY AUTOINCREMENT, SessionId INTEGER NOT NULL, Kind TEXT NOT NULL, Message TEXT NOT NULL, Ts TEXT DEFAULT (datetime('now','localtime')), Acknowledged INTEGER NOT NULL DEFAULT 0)",
             "CREATE TABLE IF NOT EXISTS ClearTasks(SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, Status TEXT NOT NULL DEFAULT 'pending', ReceiptAt TEXT NULL, Reason TEXT NULL, PRIMARY KEY(SessionId,StudentId))",
+            "CREATE TABLE IF NOT EXISTS ClientResume(SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, Key TEXT NOT NULL, MachineId TEXT NULL, CodeGen INTEGER NOT NULL DEFAULT 0, IssuedAt TEXT NOT NULL, LastUsedAt TEXT NULL, Revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(SessionId,StudentId))",
+            "CREATE TABLE IF NOT EXISTS ServerTicks(Id INTEGER PRIMARY KEY AUTOINCREMENT, At TEXT NOT NULL, Clean INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE IF NOT EXISTS ServerInterrupts(Id INTEGER PRIMARY KEY AUTOINCREMENT, FromAt TEXT NOT NULL, ToAt TEXT NOT NULL, Seconds INTEGER NOT NULL, Sessions TEXT NULL, Ts TEXT DEFAULT (datetime('now','localtime')))",
+            "CREATE TABLE IF NOT EXISTS ArchiveVersions(SessionId INTEGER NOT NULL, StudentId INTEGER NOT NULL, Version INTEGER NOT NULL, Path TEXT NOT NULL, Sha256 TEXT NULL, AnsweredCount INTEGER NULL, Note TEXT NULL, CreatedAt TEXT DEFAULT (datetime('now','localtime')), PRIMARY KEY(SessionId,StudentId,Version))",
             "CREATE TABLE IF NOT EXISTS OpLogs(Id INTEGER PRIMARY KEY AUTOINCREMENT, Operator TEXT, Action TEXT, Detail TEXT, Ts TEXT DEFAULT (datetime('now','localtime')))",
             "CREATE TABLE IF NOT EXISTS BackupLogs(Id INTEGER PRIMARY KEY AUTOINCREMENT, Kind TEXT, Path TEXT, SizeBytes INTEGER NULL, Sha256 TEXT NULL, Ts TEXT DEFAULT (datetime('now','localtime')))",
             "CREATE INDEX IF NOT EXISTS IX_Attachments_SessionStudent ON Attachments(SessionId,StudentId)",

@@ -38,12 +38,73 @@ namespace ExamSystem.Server
         /// <summary>单个考生交卷后立即归档当前阶段。归档成功后才允许清除该生本地缓存。</summary>
         internal static Dictionary<string, object> ArchiveStudentPhase(int sessionId, int studentId, string phase)
         {
-            try { return BuildArchive(sessionId, studentId, phase); }
+            try { return BuildArchive(sessionId, studentId, phase, 1); }
             catch (Exception ex)
             {
                 Db.Log("逐生归档失败 考试" + sessionId + " 考生" + studentId + " 阶段" + phase + "：" + ex.Message);
                 return new Dictionary<string, object> { { "ok", false }, { "msg", ex.Message } };
             }
+        }
+
+        /// <summary>
+        /// 补录重归档：已经归档过的考生又收到新的作答（断联补传进来的），生成第 2 版归档。
+        /// 只在该考生客户端安静（60 秒无心跳）时做，避免边传边归档。
+        /// </summary>
+        internal static void RebuildArchivesIfNeeded(int sessionId)
+        {
+            List<Dictionary<string, object>> rows;
+            try
+            {
+                rows = Db.Query(@"SELECT a.StudentId,COALESCE(a.AnsweredCount,-1) AnsweredCount,
+                    CASE WHEN ss.LastSeen IS NULL THEN 1
+                         WHEN (julianday('now','localtime')-julianday(ss.LastSeen))*86400 >= 60 THEN 1 ELSE 0 END Quiet
+                    FROM Archives a JOIN SessionStudents ss ON ss.SessionId=a.SessionId AND ss.StudentId=a.StudentId
+                    WHERE a.SessionId=@p0", sessionId);
+            }
+            catch { return; }
+
+            foreach (var r in rows)
+            {
+                if (Db.Val<int>(r, "Quiet") != 1) continue;
+                int studentId = Db.Val<int>(r, "StudentId");
+                int live = CountAnswered(sessionId, studentId);
+                if (live <= Db.Val<int>(r, "AnsweredCount")) continue;
+
+                Dictionary<string, object> res = null;
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    try
+                    {
+                        res = BuildArchive(sessionId, studentId, ArchivePhaseSubmit, 2);
+                        if (Convert.ToBoolean(res["ok"])) break;
+                    }
+                    catch (Exception ex) { res = new Dictionary<string, object> { { "ok", false }, { "msg", ex.Message } }; }
+                }
+                bool ok = res != null && Convert.ToBoolean(res["ok"]);
+                Db.Log("补录重归档 考试" + sessionId + " 考生" + studentId + " 已答 " + live + "：" + (ok ? "成功" : "失败"));
+                if (!ok) NotifyRebuildFailed(sessionId, res == null ? "未知错误" : Convert.ToString(res["msg"]));
+            }
+        }
+
+        /// <summary>按“有内容才算作答”的口径统计，和归档里的已答题量保持一致</summary>
+        private static int CountAnswered(int sessionId, int studentId)
+        {
+            var answers = Db.Query("SELECT AnswerJson FROM Answers WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+            int n = 0;
+            foreach (var a in answers)
+                if (AnswerHasContent(Conv.Obj(Db.Val<string>(a, "AnswerJson")))) n++;
+            return n;
+        }
+
+        /// <summary>v2 失败不影响 v1，只在监控页挂一条红色提示让教师知道</summary>
+        private static void NotifyRebuildFailed(int sessionId, string msg)
+        {
+            try
+            {
+                Db.ExecBoth("INSERT INTO SessionNotices(SessionId,Kind,Message) VALUES(@p0,'补录失败',@p1)",
+                    sessionId, "有考生补录后重新归档失败：" + msg + "（原归档仍然有效）");
+            }
+            catch { }
         }
 
         /// <summary>全部考生完成后自动归档考试阶段，并生成独立备份。</summary>
@@ -224,7 +285,7 @@ namespace ExamSystem.Server
             }
         }
 
-        private static Dictionary<string, object> BuildArchive(int sessionId, int studentId, string phase)
+        private static Dictionary<string, object> BuildArchive(int sessionId, int studentId, string phase, int version = 1)
         {
             var stu = Db.Query(@"SELECT st.Code,st.Name,COALESCE(cl.Name,st.ClassName) ClassName
                 FROM Students st LEFT JOIN Classes cl ON cl.Id=st.ClassId WHERE st.Id=@p0", studentId);
@@ -232,8 +293,11 @@ namespace ExamSystem.Server
             var code = Db.Val<string>(stu[0], "Code");
             var name = Db.Val<string>(stu[0], "Name");
             var cls = Db.Val<string>(stu[0], "ClassName");
-            var sess = Db.Query("SELECT Name,ArchiveRun FROM Sessions WHERE Id=@p0", sessionId);
+            var sess = Db.Query(@"SELECT s.Name,s.ArchiveRun,COALESCE(p.Name,s.Name) PaperName
+                FROM Sessions s LEFT JOIN Papers p ON p.Id=s.PaperId WHERE s.Id=@p0", sessionId);
             var sessionName = sess.Count > 0 ? Db.Val<string>(sess[0], "Name") : "考试" + sessionId;
+            var paperName = sess.Count > 0 ? Db.Val<string>(sess[0], "PaperName") : sessionName;
+            if (ExamSystem.Common.TextCompat.IsBlank(paperName)) paperName = sessionName;
             var run = sess.Count > 0 ? Db.Val<string>(sess[0], "ArchiveRun") : null;
             if (string.IsNullOrEmpty(run))
             {
@@ -243,6 +307,19 @@ namespace ExamSystem.Server
             var state = Db.Query("SELECT COALESCE(Absent,0) Absent,COALESCE(TotalScore,0) TotalScore FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
             bool isAbsent = state.Count > 0 && Db.Val<int>(state[0], "Absent") != 0;
 
+            // 补录重归档时记下上一版的量，写进补录说明
+            int prevAnswered = -1;
+            decimal prevScore = 0m;
+            if (version > 1)
+            {
+                var prev = Db.Query("SELECT COALESCE(AnsweredCount,-1) AnsweredCount,COALESCE((SELECT TotalScore FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1),0) TotalScore FROM Archives WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
+                if (prev.Count > 0)
+                {
+                    prevAnswered = Db.Val<int>(prev[0], "AnsweredCount");
+                    prevScore = Db.Val<decimal>(prev[0], "TotalScore");
+                }
+            }
+
             var snaps = Db.Query("SELECT QuestionId,Seq,QType,DisplayName,Stem,OptionsJson,AnswerJson,Score FROM Snapshots WHERE SessionId=@p0 ORDER BY Seq", sessionId);
             var answers = Db.Query("SELECT QuestionId,AnswerJson,AnswerText,ClientTs FROM Answers WHERE SessionId=@p0 AND StudentId=@p1", sessionId, studentId);
             var ansMap = new Dictionary<int, Dictionary<string, object>>();
@@ -251,19 +328,22 @@ namespace ExamSystem.Server
             var scoreMap = new Dictionary<int, decimal>();
             foreach (var s in scores) scoreMap[Db.Val<int>(s, "QuestionId")] = Db.Val<decimal>(s, "Score");
 
-            var dir = ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, "答案归档", FileStore.SessionTag(sessionId), phase, run, code);
+            var baseDir = ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, "答案归档", FileStore.SessionTag(sessionId), phase, run, code);
+            // 第 1 版沿用原来的目录结构；补录版放到同一考生的 v2 子目录，v1 原样保留
+            var dir = version > 1 ? ExamSystem.Common.PathCompat.Combine(baseDir, "v" + version) : baseDir;
             Directory.CreateDirectory(dir);
 
-            var sbAnswer = new StringBuilder();
-            sbAnswer.AppendLine("考生编号: " + code);
-            sbAnswer.AppendLine("姓名: " + name);
-            sbAnswer.AppendLine("班级: " + cls);
-            sbAnswer.AppendLine("考试: " + FileStore.SessionTag(sessionId) + " " + sessionName);
-            sbAnswer.AppendLine("归档阶段: " + phase);
-            sbAnswer.AppendLine("缺考: " + (isAbsent ? "是" : "否"));
-            sbAnswer.AppendLine("归档时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-            sbAnswer.AppendLine("=" + new string('=', 70));
-
+            var sbAnswer = new StringBuilder(64 * 1024);
+            decimal archiveTotal = 0m, archiveMax = 0m;
+            foreach (var sn in snaps)
+            {
+                int qid0 = Db.Val<int>(sn, "QuestionId");
+                archiveMax += Db.Val<decimal>(sn, "Score");
+                if (scoreMap.ContainsKey(qid0)) archiveTotal += scoreMap[qid0];
+            }
+            AppendArchiveAnswerHead(sbAnswer, paperName, sessionName, code, name, cls, phase, isAbsent, archiveTotal, archiveMax);
+            int secNo = 0;
+            string lastSection = null;
             var sbSnap = new StringBuilder();
             sbSnap.AppendLine("题目快照（下发瞬间固化，不随题库修改变化）");
             sbSnap.AppendLine("考试: " + sessionName);
@@ -301,36 +381,34 @@ namespace ExamSystem.Server
                 }
                 sbSnap.AppendLine("标准答案: " + DescribeStandard(type, std, opts));
 
-                // 答卷
-                sbAnswer.AppendLine();
-                sbAnswer.AppendLine("第 " + seq + " 题 【" + display + "】 " + full + " 分");
-                sbAnswer.AppendLine("题干: " + Db.Val<string>(sn, "Stem"));
-                if (opts.Count > 0)
+                // 答卷（自包含 HTML：题干与作答图片都内嵌在对应题目位置，归档回看可直接看图）
+                string qtype = (type ?? "single").Trim().ToLowerInvariant();
+                string secName = Db.Val<string>(sn, "SectionName");
+                if (ExamSystem.Common.TextCompat.IsBlank(secName)) secName = QTypeName(qtype);
+                if (!string.Equals(secName, lastSection, StringComparison.Ordinal))
                 {
-                    foreach (var o in opts)
-                    {
-                        var od = o as Dictionary<string, object>;
-                        if (od == null) continue;
-                        sbAnswer.AppendLine("  选项 " + Conv.Get<string>(od, "key", "") + ". " + Conv.Get<string>(od, "text", ""));
-                    }
+                    if (lastSection != null) sbAnswer.Append("</div>");
+                    secNo++;
+                    sbAnswer.Append("<div class=\"sec\"><h2>").Append(He(SectionHeading(secName, secNo, qtype))).Append("</h2>");
+                    lastSection = secName;
                 }
 
                 decimal got = scoreMap.ContainsKey(qid) ? scoreMap[qid] : 0m;
+                Dictionary<string, object> ansObj = null;
                 if (ansMap.ContainsKey(qid))
                 {
                     var a = ansMap[qid];
-                    var aj = Conv.Obj(Db.Val<string>(a, "AnswerJson"));
-                    if (AnswerHasContent(aj)) answered++;
-                    sbAnswer.AppendLine("作答: " + (AnswerHasContent(aj) ? DescribeAnswer(type, aj, opts) : "（未作答）"));
+                    ansObj = Conv.Obj(Db.Val<string>(a, "AnswerJson"));
+                    if (AnswerHasContent(ansObj)) answered++;
                     var ts = Db.Val<long>(a, "ClientTs");
                     sbTimeline.AppendLine(seq + "\t" + qid + "\t" + TsToTime(ts).ToString("yyyy-MM-dd HH:mm:ss"));
                 }
-                else
-                {
-                    sbAnswer.AppendLine("作答: （未作答）");
-                }
-                sbAnswer.AppendLine("得分: " + Scorer.Round1(got).ToString("0.#") + " / " + Scorer.Round1(full).ToString("0.#"));
+                AppendArchiveAnswerQuestion(sbAnswer, seq, qtype, sn, ansObj, got, full, AnswerHasContent(ansObj));
             }
+            if (lastSection != null) sbAnswer.Append("</div>");
+            sbAnswer.Append("<div class=\"foot\">试卷总得分：<b>").Append(ScoreText(archiveTotal)).Append("</b> / ")
+                .Append(ScoreText(archiveMax)).Append(" 分</div>");
+            sbAnswer.Append("</div></body></html>");
 
             var answerBytes = Encoding.UTF8.GetBytes(sbAnswer.ToString());
             var snapBytes = Encoding.UTF8.GetBytes(sbSnap.ToString());
@@ -342,9 +420,14 @@ namespace ExamSystem.Server
             var digest = sha1 + sha2 + sha3;
             var summaryText =
                 "归档阶段: " + phase + Environment.NewLine +
+                (version > 1
+                    ? "归档版本: 第 " + version + " 版（断联补录后重归档，第 1 版原样保留）" + Environment.NewLine +
+                      "补录说明: 本版包含断联期间补传的作答；上一版已答 " + (prevAnswered < 0 ? "未知" : prevAnswered.ToString()) + " 题，本版已答 " + answered + " 题" + Environment.NewLine +
+                      "分数变化: 上一版 " + ScoreText(prevScore) + " 分 → 本版 " + ScoreText(archiveTotal) + " 分" + Environment.NewLine
+                    : "") +
                 "缺考: " + (isAbsent ? "是" : "否") + Environment.NewLine +
                 "已答题量: " + answered + Environment.NewLine +
-                "答卷.txt  SHA256: " + sha1 + Environment.NewLine +
+                "答卷.html  SHA256: " + sha1 + Environment.NewLine +
                 "题目快照.txt  SHA256: " + sha2 + Environment.NewLine +
                 "作答时间线.txt  SHA256: " + sha3 + Environment.NewLine +
                 "生成时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + Environment.NewLine;
@@ -382,6 +465,13 @@ namespace ExamSystem.Server
                 sessionId, studentId, dir, sha, answered);
             Db.ExecBoth(@"INSERT INTO SessionArchives(SessionId,StudentId,Phase,Path,Sha256,AnsweredCount)
                 VALUES(@p0,@p1,@p2,@p3,@p4,@p5)", sessionId, studentId, phase, dir, sha, answered);
+            Db.ExecBoth(@"INSERT INTO ArchiveVersions(SessionId,StudentId,Version,Path,Sha256,AnsweredCount,Note)
+                VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6)
+                ON CONFLICT(SessionId,StudentId,Version) DO UPDATE SET
+                    Path=excluded.Path, Sha256=excluded.Sha256, AnsweredCount=excluded.AnsweredCount,
+                    Note=excluded.Note, CreatedAt=datetime('now','localtime')",
+                sessionId, studentId, version, dir, sha, answered,
+                version > 1 ? "补录重归档（上一版已答 " + prevAnswered + " 题）" : phase);
             Db.ExecBoth("UPDATE SessionStudents SET ArchiveAt=GETDATE(),ArchivePhase=@p0 WHERE SessionId=@p1 AND StudentId=@p2",
                 phase, sessionId, studentId);
 
@@ -481,6 +571,74 @@ namespace ExamSystem.Server
             var parts = new List<string>();
             foreach (var k in keys) parts.Add(map.ContainsKey(k) ? map[k] : "");
             return string.Join(" | ", parts.ToArray());
+        }
+
+        /// <summary>
+        /// 归档答卷头部：单文件 HTML，图片（题干图、作答图）以 base64 内嵌，
+        /// 归档回看页和解压后双击都能直接看到图文答卷，不依赖任何外部文件。
+        /// </summary>
+        private static void AppendArchiveAnswerHead(StringBuilder sb, string paperName, string sessionName,
+            string code, string name, string cls, string phase, bool isAbsent, decimal total, decimal paperMax)
+        {
+            sb.Append("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">");
+            sb.Append("<title>").Append(He(paperName)).Append(" - ").Append(He(name)).Append(" 答卷</title>");
+            sb.Append("<style>");
+            sb.Append("body{margin:0;padding:18px 22px;background:#f2f4f7;color:#101828;font-family:\"Microsoft YaHei\",\"宋体\",sans-serif;font-size:14px;line-height:1.75;}");
+            sb.Append(".paper{max-width:920px;margin:0 auto;background:#fff;padding:26px 30px 34px;border-radius:10px;box-shadow:0 2px 16px rgba(16,24,40,.08);}");
+            sb.Append("h1{font-size:20px;margin:0 0 10px;text-align:center;}");
+            sb.Append(".meta{color:#475467;font-size:13px;border-bottom:1px solid #e4e7ec;padding-bottom:10px;}");
+            sb.Append(".meta span{display:inline-block;margin-right:18px;}");
+            sb.Append(".sec{margin-top:20px;}");
+            sb.Append(".sec h2{font-size:15px;margin:0 0 10px;padding-bottom:6px;border-bottom:1px solid #eaecf0;}");
+            sb.Append(".q{margin:0 0 14px;padding:10px 12px 8px;border:1px solid #eaecf0;border-radius:8px;page-break-inside:avoid;}");
+            sb.Append(".stem{font-weight:600;}");
+            sb.Append(".opts{color:#344054;margin:4px 0 0;padding-left:1.4em;}");
+            sb.Append(".ans{margin-top:8px;padding:8px 10px;border-left:3px solid #93c5fd;background:#f8fbff;white-space:pre-wrap;}");
+            sb.Append(".ans .no{color:#98a2b3;}");
+            sb.Append(".stem img,.ans img{display:block;max-width:100%;height:auto;margin:8px 0;border:1px solid #e4e7ec;border-radius:6px;}");
+            sb.Append(".qs{text-align:right;font-size:12px;color:#667085;margin-top:6px;}");
+            sb.Append(".score{font-weight:400;color:#667085;font-size:12px;}");
+            sb.Append(".foot{margin-top:18px;padding-top:10px;border-top:1px solid #e4e7ec;text-align:right;font-size:14px;}");
+            sb.Append(".foot b{color:#b42318;font-size:18px;}");
+            sb.Append("@media print{body{background:#fff;padding:0;}.paper{box-shadow:none;padding:0;}}");
+            sb.Append("</style></head><body><div class=\"paper\">");
+            sb.Append("<h1>").Append(He(paperName)).Append("</h1>");
+            sb.Append("<div class=\"meta\">");
+            sb.Append("<span>考生：").Append(He(name)).Append("</span>");
+            sb.Append("<span>学号：").Append(He(code)).Append("</span>");
+            sb.Append("<span>班级：").Append(He(cls)).Append("</span>");
+            sb.Append("<span>考试：").Append(He(sessionName)).Append("</span>");
+            sb.Append("<span>归档阶段：").Append(He(phase)).Append("</span>");
+            sb.Append("<span>归档时间：").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append("</span>");
+            if (isAbsent) sb.Append("<span style=\"color:#b42318\">缺考</span>");
+            sb.Append("<span>得分：").Append(ScoreText(total)).Append(" / ").Append(ScoreText(paperMax)).Append(" 分</span>");
+            sb.Append("</div>");
+        }
+
+        private static void AppendArchiveAnswerQuestion(StringBuilder sb, int seq, string qtype,
+            Dictionary<string, object> sn, Dictionary<string, object> ans, decimal got, decimal full, bool answeredIt)
+        {
+            var opts = OptionsOf(sn);
+            sb.Append("<div class=\"q\"><div class=\"stem\">").Append(seq).Append(". ")
+              .Append(RichText(Db.Val<string>(sn, "Stem")))
+              .Append(" <span class=\"score\">（").Append(ScoreText(full)).Append(" 分）</span></div>");
+            if (qtype == "judge")
+                sb.Append("<div class=\"opts\">A. 正确　B. 错误</div>");
+            else if ((qtype == "single" || qtype == "multi") && opts.Count > 0)
+            {
+                sb.Append("<div class=\"opts\">");
+                foreach (var o in opts)
+                    sb.Append(He(Convert.ToString(o["key"]))).Append(". ")
+                      .Append(RichText(Convert.ToString(o["text"]))).Append("　");
+                sb.Append("</div>");
+            }
+            sb.Append("<div class=\"ans\"><b>作答：</b>")
+              .Append(answeredIt
+                  ? CandidateAnswerText(qtype, ans, opts, new List<Dictionary<string, object>>())
+                  : "<span class=\"no\">（未作答）</span>")
+              .Append("</div>");
+            sb.Append("<div class=\"qs\">本题得分：").Append(ScoreText(got)).Append(" / ")
+              .Append(ScoreText(full)).Append(" 分</div></div>");
         }
 
         // ==================== 三方校验 ====================

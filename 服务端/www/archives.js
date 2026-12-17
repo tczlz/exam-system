@@ -346,6 +346,25 @@
     else img.onload = run;
   }
 
+  var previewBlobUrl = '';
+  function clearPreviewFrame() {
+    if (previewBlobUrl) {
+      try { URL.revokeObjectURL(previewBlobUrl); } catch (e) { }
+      previewBlobUrl = '';
+    }
+  }
+  function renderPreviewContent(d) {
+    clearPreviewFrame();
+    if (!d || !d.content) { previewEl.textContent = '（空文件）'; return; }
+    if (d.html) {
+      var blob = new Blob([d.content], { type: 'text/html;charset=utf-8' });
+      previewBlobUrl = URL.createObjectURL(blob);
+      previewEl.innerHTML = '<iframe class="arc-doc" title="归档答卷" src="' + esc(previewBlobUrl) + '"></iframe>';
+      return;
+    }
+    previewEl.textContent = d.content;
+  }
+
   async function previewRecord(id, name) {
     modalTitle.textContent = name;
     hideArchiveZoom();
@@ -353,7 +372,7 @@
     modal.classList.add('show');
     try {
       var d = await api('/api/archive/file?recordId=' + encodeURIComponent(id) + '&name=' + encodeURIComponent(name));
-      previewEl.textContent = d.content || '（空文件）';
+      renderPreviewContent(d);
     } catch (e) {
       previewEl.textContent = e.message;
     }
@@ -367,7 +386,7 @@
     try {
       var d = await api('/api/archive/file?sessionId=' + encodeURIComponent(sessionId) +
         '&kind=' + encodeURIComponent(kind) + '&path=' + encodeURIComponent(path));
-      previewEl.textContent = d.content || '（空文件）';
+      renderPreviewContent(d);
     } catch (e) {
       previewEl.textContent = e.message;
     }
@@ -403,9 +422,9 @@
   });
   $('arc-search').addEventListener('input', function (e) { state.keyword = e.target.value; renderList(); });
   $('btn-refresh').addEventListener('click', function () { loadList(); });
-  $('arc-modal-close').addEventListener('click', function () { modal.classList.remove('show'); hideArchiveZoom(); });
-  modal.addEventListener('click', function (e) { if (e.target === modal) { modal.classList.remove('show'); hideArchiveZoom(); } });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { modal.classList.remove('show'); hideArchiveZoom(); } });
+  $('arc-modal-close').addEventListener('click', function () { modal.classList.remove('show'); hideArchiveZoom(); clearPreviewFrame(); });
+  modal.addEventListener('click', function (e) { if (e.target === modal) { modal.classList.remove('show'); hideArchiveZoom(); clearPreviewFrame(); } });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { modal.classList.remove('show'); hideArchiveZoom(); clearPreviewFrame(); } });
   if (zoomBox) {
     zoomBox.addEventListener('click', function (e) {
       var b = e.target.closest('button');

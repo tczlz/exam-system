@@ -369,7 +369,7 @@ namespace ExamSystem.Server
                     : parts;
             }
             var body = RichParts(Db.Val<string>(ans, "text"));
-            AppendAttachmentParts(body, atts);
+            AppendAnswerImageParts(body, ans, atts);
             if (body.Count == 0) body.Add(MutedPart("（未作答）"));
             return body;
         }
@@ -445,6 +445,43 @@ namespace ExamSystem.Server
                     AddTextPart(parts, "第" + no + "空：" + string.Join(" / ", alts.ToArray()));
             }
             return parts;
+        }
+
+        /// <summary>
+        /// 作答图片：新版客户端只把图片写进 Media 表（AnswerJson.images=[{id,name}]），
+        /// 这里按 id 取原图放进该题的作答段落；Attachments 仅用于兼容旧数据。
+        /// </summary>
+        private static void AppendAnswerImageParts(List<Dictionary<string, object>> parts,
+            Dictionary<string, object> ans, List<Dictionary<string, object>> atts)
+        {
+            int inlineCount = 0;
+            if (ans != null && ans.ContainsKey("images"))
+            {
+                foreach (var o in Conv.Items(ans["images"]))
+                {
+                    var od = o as Dictionary<string, object>;
+                    int id = od == null ? 0 : Conv.Get<int>(od, "id", 0);
+                    if (id <= 0) continue;
+                    var rows = Db.Query("SELECT Mime,Bytes FROM Media WHERE Id=@p0", id);
+                    if (rows.Count == 0 || !(rows[0]["Bytes"] is byte[]))
+                    {
+                        parts.Add(MutedPart("[作答图片缺失]"));
+                        continue;
+                    }
+                    var bytes = (byte[])rows[0]["Bytes"];
+                    if (bytes.Length == 0) { parts.Add(MutedPart("[作答图片缺失]")); continue; }
+                    if (bytes.Length > 10 * 1024 * 1024) { parts.Add(MutedPart("[作答图片过大]")); continue; }
+                    var mime = Db.Val<string>(rows[0], "Mime");
+                    if (ExamSystem.Common.TextCompat.IsBlank(mime)) mime = "image/png";
+                    var ip = new Dictionary<string, object>();
+                    ip["type"] = "image";
+                    ip["mime"] = mime;
+                    ip["data"] = Convert.ToBase64String(bytes);
+                    parts.Add(ip);
+                    inlineCount++;
+                }
+            }
+            if (inlineCount == 0) AppendAttachmentParts(parts, atts);
         }
 
         private static void AppendAttachmentParts(List<Dictionary<string, object>> parts, List<Dictionary<string, object>> atts)

@@ -30,7 +30,10 @@ namespace ExamSystem.Server
 
         public static void Fail(HttpListenerContext ctx, string msg, int status = 200)
         {
-            Write(ctx, new Dictionary<string, object> { { "ok", false }, { "msg", msg } }, status);
+            var d = new Dictionary<string, object> { { "ok", false }, { "msg", msg } };
+            // 客户端靠 body 里的 code 判断 401（登录失效），必须带上
+            if (status != 200) d["code"] = status;
+            Write(ctx, d, status);
         }
 
         private static void Write(HttpListenerContext ctx, object obj, int status)
@@ -172,6 +175,8 @@ namespace ExamSystem.Server
                 case "/api/session/pause": SessionPauseApi(ctx); return;
                 case "/api/session/resume": SessionResumeApi(ctx); return;
                 case "/api/session/extend": SessionExtendApi(ctx); return;
+                case "/api/session/endat": SessionEndAt(ctx); return;
+                case "/api/session/lost": SessionLost(ctx); return;
                 case "/api/session/finish": SessionFinish(ctx); return;
                 case "/api/session/restart": SessionRestart(ctx); return;
                 case "/api/session/force": SessionForce(ctx); return;
@@ -482,7 +487,8 @@ namespace ExamSystem.Server
                 {
                     { "blanks", b["blanks"] },
                     { "ignoreCase", b.ContainsKey("ignoreCase") ? b["ignoreCase"] : new List<object>() },
-                    { "ignoreOrder", b.ContainsKey("ignoreOrder") ? b["ignoreOrder"] : false }
+                    { "ignoreOrder", b.ContainsKey("ignoreOrder") ? b["ignoreOrder"] : false },
+                    { "manual", b.ContainsKey("manual") ? b["manual"] : false }
                 };
             }
             else
@@ -1241,7 +1247,9 @@ namespace ExamSystem.Server
             string endAt = Conv.Get<string>(b, "endAt", null);
             int duration = Conv.Get<int>(b, "duration", 0);
             bool shuffleSmall = Conv.Get<bool>(b, "shuffleSmall", false);
-            bool shuffleOptions = Conv.Get<bool>(b, "shuffleOptions", true);
+            // 选项打乱默认关闭：开启后选项会按随机顺序显示，字母仍是原顺序（暂不重排字母），
+            // 为避免考场上出现 B、A、D、C 这种看着像出错的情况，默认不打乱，需要时显式传 true。
+            bool shuffleOptions = Conv.Get<bool>(b, "shuffleOptions", false);
 
             bool explicitStudents = b != null && b.ContainsKey("studentIds");
             var selectedIds = new List<int>();
@@ -1566,10 +1574,106 @@ namespace ExamSystem.Server
             var newEnd = baseEnd.AddMinutes(minutes);
             object newPaused = st == "paused" ? (object)(pausedRemaining + minutes * 60) : DBNull.Value;
             using (var c = Db.OpenMain())
+            {
                 Db.Exec(c, @"UPDATE Sessions SET EndAt=@p0,PausedRemainingSec=@p1,ExtraMinutes=COALESCE(ExtraMinutes,0)+@p2 WHERE Id=@p3",
                     newEnd, newPaused, minutes, id);
+                // 教师定了新的结束时间，中断挂起随之解除，考试回到正常计时
+                Db.Exec(c, "UPDATE Sessions SET EndPending=0, EndHoldSince=NULL, EndHoldReason=NULL WHERE Id=@p0", id);
+            }
             Db.Log("考试 " + id + " 延长 " + minutes + " 分钟，新结束时间 " + newEnd.ToString("yyyy-MM-dd HH:mm"));
             return new OpResult { ok = true };
+        }
+
+        /// <summary>教师指定结束时刻：解除中断挂起，并按教师给出的时刻继续计时</summary>
+        private static void SessionEndAt(HttpListenerContext ctx)
+        {
+            var b = Body(ctx);
+            int id = Conv.Get<int>(b, "sessionId", 0);
+            var atS = Conv.Get<string>(b, "endAt", "");
+            DateTime at;
+            if (!DateTime.TryParse(atS, out at)) { Fail(ctx, "结束时间格式不正确"); return; }
+            var rows = Db.Query("SELECT Status FROM Sessions WHERE Id=@p0", id);
+            if (rows.Count == 0) { Fail(ctx, "考试不存在"); return; }
+            var st = Db.Val<string>(rows[0], "Status");
+            if (st != "running" && st != "paused") { Fail(ctx, "只有进行中或暂停中的考试可以指定结束时间"); return; }
+            if (at <= DateTime.Now) { Fail(ctx, "结束时间必须晚于当前时间"); return; }
+
+            using (var c = Db.OpenMain())
+            {
+                if (st == "paused")
+                    Db.Exec(c, "UPDATE Sessions SET EndAt=@p0, PausedRemainingSec=@p1 WHERE Id=@p2",
+                        at, (int)Math.Max(60, (at - DateTime.Now).TotalSeconds), id);
+                else
+                    Db.Exec(c, "UPDATE Sessions SET EndAt=@p0 WHERE Id=@p1", at, id);
+                Db.Exec(c, "UPDATE Sessions SET EndPending=0, EndHoldSince=NULL, EndHoldReason=NULL WHERE Id=@p0", id);
+            }
+            Db.Log("考试 " + id + " 教师指定结束时间 " + at.ToString("yyyy-MM-dd HH:mm"));
+            Ok(ctx, new Dictionary<string, object> { { "msg", "已设置结束时间 " + at.ToString("yyyy-MM-dd HH:mm") } });
+        }
+
+        /// <summary>
+        /// 教师对失联考生下判决：
+        /// submit = 按交卷处理（用服务端已收到的作答判分、归档、下发清除）；
+        /// lost   = 按失联处理（同样按已收作答判分，但标记失联、不判违规，客户端凭证作废，证据保留不删）。
+        /// </summary>
+        private static void SessionLost(HttpListenerContext ctx)
+        {
+            var b = Body(ctx);
+            int id = Conv.Get<int>(b, "sessionId", 0);
+            var action = Conv.Get<string>(b, "action", "");
+            if (action != "submit" && action != "lost") { Fail(ctx, "处理方式不正确"); return; }
+
+            var ids = new List<int>();
+            object raw;
+            if (b.TryGetValue("studentIds", out raw) && raw is List<object>)
+                foreach (var o in (List<object>)raw)
+                {
+                    int v;
+                    if (int.TryParse(Convert.ToString(o), out v) && v > 0) ids.Add(v);
+                }
+            if (ids.Count == 0)
+            {
+                int sid = Conv.Get<int>(b, "studentId", 0);
+                if (sid > 0) ids.Add(sid);
+            }
+            if (ids.Count == 0) { Fail(ctx, "请选择要处理的考生"); return; }
+
+            var sess = Db.Query("SELECT Status FROM Sessions WHERE Id=@p0", id);
+            if (sess.Count == 0) { Fail(ctx, "考试不存在"); return; }
+            if (Db.Val<string>(sess[0], "Status") == "cleared") { Fail(ctx, "本场考试已清除，不能再处理"); return; }
+
+            int done = 0, skipped = 0;
+            foreach (int sid in ids)
+            {
+                var ss = Db.Query("SELECT COALESCE(Submitted,0) Submitted, CASE WHEN LastSeen IS NULL THEN -1 ELSE CAST((julianday('now','localtime')-julianday(LastSeen))*86400 AS INTEGER) END OfflineSec FROM SessionStudents WHERE SessionId=@p0 AND StudentId=@p1", id, sid);
+                if (ss.Count == 0 || Db.Val<int>(ss[0], "Submitted") != 0) continue;
+                // 客户端刚恢复在线、还在补传时不允许判决，否则会把没传完的作答判成未答
+                if (Db.Val<int>(ss[0], "OfflineSec") >= 0 && Db.Val<int>(ss[0], "OfflineSec") < 60) { skipped++; continue; }
+
+                var cnt = Db.Query("SELECT COUNT(1) n FROM Answers WHERE SessionId=@p0 AND StudentId=@p1", id, sid);
+                int answered = cnt.Count > 0 ? Db.Val<int>(cnt[0], "n") : 0;
+                SubmitStudent(id, sid, answered, null, true);
+                using (var c = Db.OpenMain())
+                {
+                    if (action == "lost")
+                        Db.Exec(c, "UPDATE SessionStudents SET Lost=1, LostAt=GETDATE() WHERE SessionId=@p0 AND StudentId=@p1", id, sid);
+                    Db.Exec(c, "UPDATE ClientResume SET Revoked=1 WHERE SessionId=@p0 AND StudentId=@p1", id, sid);
+                }
+                var archive = ArchiveStudentPhase(id, sid, ArchivePhaseSubmit);
+                if (action == "submit" && archive != null && Convert.ToBoolean(archive["ok"]))
+                    using (var c = Db.OpenMain())
+                        Db.Exec(c, @"INSERT INTO ClearTasks(SessionId,StudentId,Status) VALUES(@p0,@p1,'pending')
+                            ON CONFLICT(SessionId,StudentId) DO UPDATE SET Status='pending',ReceiptAt=NULL,Reason=NULL",
+                            id, sid);
+                done++;
+            }
+            Db.Log("考试 " + id + " 失联判决 " + action + "，处理 " + done + " 人，跳过（在线补传中）" + skipped + " 人");
+            Ok(ctx, new Dictionary<string, object>
+            {
+                { "done", done },
+                { "skipped", skipped },
+                { "msg", "已处理 " + done + " 人" + (skipped > 0 ? "；" + skipped + " 人客户端已恢复在线，等补传完成后再判定" : "") }
+            });
         }
 
         internal class OpResult { public bool ok; public string msg; }
@@ -1618,23 +1722,34 @@ namespace ExamSystem.Server
         {
             var b = Body(ctx);
             int id = Conv.Get<int>(b, "sessionId", 0);
-            var r = FinishSession(id);
+            // 教师主动收卷：先解除“服务端中断挂起”，再由教师确认结束
+            using (var c = Db.OpenMain())
+                Db.Exec(c, "UPDATE Sessions SET EndPending=0, EndHoldSince=NULL, EndHoldReason=NULL WHERE Id=@p0", id);
+            var r = FinishSession(id, true);
             if (!r.ok) { Fail(ctx, r.msg); return; }
             Ok(ctx, new Dictionary<string, object> { { "msg", "已收卷" } });
         }
 
-        internal static OpResult FinishSession(int id)
+        internal static OpResult FinishSession(int id) { return FinishSession(id, false); }
+
+        internal static OpResult FinishSession(int id, bool byTeacher)
         {
-            var rows = Db.Query("SELECT Id,Status FROM Sessions WHERE Id=@p0", id);
+            var rows = Db.Query("SELECT Id,Status,COALESCE(EndPending,0) EndPending FROM Sessions WHERE Id=@p0", id);
             if (rows.Count == 0) return new OpResult { ok = false, msg = "考试不存在" };
             var st = Db.Val<string>(rows[0], "Status");
             if (st != "running" && st != "paused") return new OpResult { ok = false, msg = "当前状态不允许收卷（" + st + "）" };
+            // 服务端中断过：结束时间作废，必须等教师确认后才收卷
+            if (!byTeacher && Db.Val<int>(rows[0], "EndPending") != 0)
+                return new OpResult { ok = false, msg = "服务端中断过，结束时间等待教师确认" };
 
             var students = Db.Query("SELECT StudentId FROM SessionStudents WHERE SessionId=@p0 AND Submitted=0", id);
             foreach (var s in students)
             {
                 int studentId = Db.Val<int>(s, "StudentId");
-                SubmitStudent(id, studentId, 0, null, true);
+                // 强制收卷按服务端已收到的作答数记账，避免与主库答案条数不一致
+                var cnt = Db.Query("SELECT COUNT(1) n FROM Answers WHERE SessionId=@p0 AND StudentId=@p1", id, studentId);
+                int answered = cnt.Count > 0 ? Db.Val<int>(cnt[0], "n") : 0;
+                SubmitStudent(id, studentId, answered, null, true);
                 var archive = ArchiveStudentPhase(id, studentId, ArchivePhaseSubmit);
                 if (archive != null && Convert.ToBoolean(archive["ok"]))
                     using (var c = Db.OpenMain())
@@ -1729,16 +1844,20 @@ namespace ExamSystem.Server
                 COALESCE((SELECT MIN(b.Ts) FROM Behaviors b WHERE b.SessionId=ss.SessionId AND b.StudentId=ss.StudentId
                     AND b.BType IN ('中途退出','中途登录别人账号')),'') FirstAnomalyAt,
                 COALESCE((SELECT Locked FROM StudentLocks lk WHERE lk.SessionId=ss.SessionId AND lk.StudentId=ss.StudentId),0) Locked,
-                COALESCE((SELECT Reason FROM StudentLocks lk WHERE lk.SessionId=ss.SessionId AND lk.StudentId=ss.StudentId),'') LockReason
+                COALESCE((SELECT Reason FROM StudentLocks lk WHERE lk.SessionId=ss.SessionId AND lk.StudentId=ss.StudentId),'') LockReason,
+                COALESCE(ss.Lost,0) Lost,CONVERT(NVARCHAR(20),ss.LostAt,120) LostAt,
+                COALESCE(ss.OfflineFrom,'') OfflineFrom,
+                CASE WHEN ss.LastSeen IS NULL THEN -1
+                     ELSE CAST((julianday('now','localtime') - julianday(ss.LastSeen)) * 86400 AS INTEGER) END OfflineSec
                 FROM SessionStudents ss JOIN Students st ON st.Id=ss.StudentId LEFT JOIN Classes cl ON cl.Id=st.ClassId
                 WHERE ss.SessionId=@p0 ORDER BY st.Code", id);
-            var session = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,CONVERT(NVARCHAR(20),ExamArchiveAt,120) ExamArchiveAt,CONVERT(NVARCHAR(20),ReviewArchiveAt,120) ReviewArchiveAt,COALESCE(CheatMonitorEnabled,1) CheatMonitorEnabled FROM Sessions WHERE Id=@p0", id);
+            var session = Db.Query("SELECT Id,Name,Status,Mode,CONVERT(NVARCHAR(20),StartAt,120) StartAt,CONVERT(NVARCHAR(20),EndAt,120) EndAt,CONVERT(NVARCHAR(20),ExamArchiveAt,120) ExamArchiveAt,CONVERT(NVARCHAR(20),ReviewArchiveAt,120) ReviewArchiveAt,COALESCE(CheatMonitorEnabled,1) CheatMonitorEnabled,COALESCE(EndPending,0) EndPending,CONVERT(NVARCHAR(20),EndHoldSince,120) EndHoldSince,COALESCE(EndHoldReason,'') EndHoldReason FROM Sessions WHERE Id=@p0", id);
             var alerts = Db.Query(@"SELECT a.Id,st.Code,st.Name,a.BehaviorId,a.BType,a.Detail,CONVERT(NVARCHAR(20),a.Ts,120) Ts
                 FROM BehaviorAlerts a JOIN Students st ON st.Id=a.StudentId
                 WHERE a.SessionId=@p0 AND COALESCE(a.Notified,0)=0 ORDER BY a.Id DESC", id);
             var notices = Db.Query(@"SELECT Id,Kind,Message,CONVERT(NVARCHAR(20),Ts,120) Ts
                 FROM SessionNotices WHERE SessionId=@p0 AND COALESCE(Acknowledged,0)=0 ORDER BY Id", id);
-            Ok(ctx, new Dictionary<string, object> { { "session", session.Count > 0 ? session[0] : null }, { "list", rows }, { "alerts", alerts }, { "notices", notices }, { "cheatMonitor", session.Count > 0 ? Db.Val<int>(session[0], "CheatMonitorEnabled") != 0 : true } });
+            Ok(ctx, new Dictionary<string, object> { { "session", session.Count > 0 ? session[0] : null }, { "list", rows }, { "alerts", alerts }, { "notices", notices }, { "interrupts", Db.Query("SELECT CONVERT(NVARCHAR(20),FromAt,120) FromAt,CONVERT(NVARCHAR(20),ToAt,120) ToAt,Seconds,Sessions FROM ServerInterrupts ORDER BY Id DESC LIMIT 5") }, { "cheatMonitor", session.Count > 0 ? Db.Val<int>(session[0], "CheatMonitorEnabled") != 0 : true } });
         }
 
         /// <summary>监考页按学生停考/继续：直接写入 StudentLocks，客户端下一次状态轮询即锁定或恢复。</summary>
@@ -2050,6 +2169,7 @@ namespace ExamSystem.Server
             int id = Qi(ctx, "sessionId");
             var rows = Db.Query(@"SELECT st.Code,st.Name,st.Major,COALESCE(cl.Name,st.ClassName) ClassName,ss.Submitted,ss.TotalScore,
                 COALESCE(ss.Reviewed,0) Reviewed,COALESCE(ss.Absent,0) Absent,CONVERT(NVARCHAR(20),ss.AbsentAt,120) AbsentAt,
+                COALESCE(ss.Lost,0) Lost,CONVERT(NVARCHAR(20),ss.LostAt,120) LostAt,
                 CONVERT(NVARCHAR(20),ss.ReviewAt,120) ReviewAt,CONVERT(NVARCHAR(20),ss.SubmitAt,120) SubmitAt,
                 COALESCE(adj.Adjusted,0) Adjusted,
                 (SELECT COUNT(1) FROM Behaviors b WHERE b.SessionId=ss.SessionId AND b.StudentId=ss.StudentId

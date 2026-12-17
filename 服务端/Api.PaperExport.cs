@@ -131,6 +131,7 @@ namespace ExamSystem.Server
             sb.Append(".q{margin:0 0 3.2mm;page-break-inside:avoid;}");
             sb.Append(".q .stem{text-align:justify;}");
             sb.Append(".q .stem img{display:block;max-width:165mm;max-height:100mm;margin:2mm 0;}");
+            sb.Append(".q .answer img{display:block;max-width:160mm;max-height:100mm;margin:1.5mm 0;}");
             sb.Append(".score{font-weight:400;color:#555;font-size:9.5pt;}");
             sb.Append(".opts{display:flex;flex-wrap:wrap;margin:.5mm 0 0;padding-left:2em;}");
             sb.Append(".opt{width:50%;padding-right:4mm;text-align:left;}.opt.full{width:100%;}");
@@ -297,7 +298,7 @@ namespace ExamSystem.Server
             }
 
             var body = RichText(Db.Val<string>(ans, "text"));
-            body += AttachmentsHtml(atts);
+            body += AnswerImagesHtml(ans, atts);
             return ExamSystem.Common.TextCompat.IsBlank(body) ? "<span class=\"no\">（未作答）</span>" : body;
         }
 
@@ -367,6 +368,41 @@ namespace ExamSystem.Server
             if (ans == null || !ans.ContainsKey("keys")) return keys;
             foreach (var k in Conv.Items(ans["keys"])) keys.Add(Convert.ToString(k));
             return keys;
+        }
+
+        /// <summary>
+        /// 作答图片：新版客户端把图片存进 Media 表，AnswerJson.images=[{id,name}]，此处按 id 取原图内嵌，
+        /// 保证导出的答卷里图片就落在对应题目的作答位置；Attachments 只用于兼容旧数据。
+        /// </summary>
+        private static string AnswerImagesHtml(Dictionary<string, object> ans, List<Dictionary<string, object>> atts)
+        {
+            var sb = new StringBuilder();
+            int inlineCount = 0;
+            if (ans != null && ans.ContainsKey("images"))
+            {
+                foreach (var o in Conv.Items(ans["images"]))
+                {
+                    var od = o as Dictionary<string, object>;
+                    int id = od == null ? 0 : Conv.Get<int>(od, "id", 0);
+                    if (id <= 0) continue;
+                    var rows = Db.Query("SELECT Mime,Bytes FROM Media WHERE Id=@p0", id);
+                    if (rows.Count == 0 || !(rows[0]["Bytes"] is byte[]))
+                    {
+                        sb.Append("<div class=\"no\">[作答图片缺失]</div>");
+                        continue;
+                    }
+                    var bytes = (byte[])rows[0]["Bytes"];
+                    if (bytes.Length == 0) { sb.Append("<div class=\"no\">[作答图片缺失]</div>"); continue; }
+                    if (bytes.Length > 10 * 1024 * 1024) { sb.Append("<div class=\"no\">[作答图片过大]</div>"); continue; }
+                    var mime = Db.Val<string>(rows[0], "Mime");
+                    if (ExamSystem.Common.TextCompat.IsBlank(mime)) mime = "image/png";
+                    sb.Append("<img src=\"data:").Append(He(mime)).Append(";base64,")
+                      .Append(Convert.ToBase64String(bytes)).Append("\" alt=\"作答图片\">");
+                    inlineCount++;
+                }
+            }
+            if (inlineCount == 0) sb.Append(AttachmentsHtml(atts));
+            return sb.ToString();
         }
 
         private static string AttachmentsHtml(List<Dictionary<string, object>> atts)

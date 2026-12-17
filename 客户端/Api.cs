@@ -12,6 +12,42 @@ namespace ExamSystem.Client
         public ApiException(string msg) : base(msg) { }
     }
 
+    /// <summary>本机唯一标识：机器名 + 系统 MachineGuid（读不到时退化为网卡 MAC）</summary>
+    public static class MachineId
+    {
+        private static string _cached;
+
+        public static string Get()
+        {
+            if (_cached != null) return _cached;
+            var id = "";
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography", false))
+                {
+                    if (k != null) id = (k.GetValue("MachineGuid") as string) ?? "";
+                }
+            }
+            catch { }
+            if (string.IsNullOrEmpty(id))
+            {
+                try
+                {
+                    foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                    {
+                        if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                        var mac = ni.GetPhysicalAddress();
+                        if (mac != null && mac.GetAddressBytes().Length >= 6) { id = mac.ToString(); break; }
+                    }
+                }
+                catch { }
+            }
+            if (string.IsNullOrEmpty(id)) id = "unknown";
+            _cached = Environment.MachineName.Trim() + "/" + id.Trim();
+            return _cached;
+        }
+    }
+
     /// <summary>考生端与服务端的全部通信入口（HttpWebRequest + JavaScriptSerializer，无第三方依赖）</summary>
     public class ClientApi
     {
@@ -36,14 +72,61 @@ namespace ExamSystem.Client
             BaseUrl = "http://" + CodeInfo.Ip + ":" + CodeInfo.Port;
             var r = Post("/api/client/connect", new Dictionary<string, object>
             {
-                { "code", examCode }, { "studentCode", studentCode }, { "pwd", pwd }, { "machine", machine }
+                { "code", examCode }, { "studentCode", studentCode }, { "pwd", pwd },
+                { "machine", machine }, { "machineId", MachineId.Get() }
             });
             Token = S(r, "token");
             SessionId = I(r, "sessionId");
             SessionName = S(r, "sessionName");
             StudentName = S(r, "studentName");
             StudentCode = S(r, "studentCode");
+
+            // 落盘续期凭证：服务端重启后令牌会全部失效，客户端凭它静默换新令牌，不打扰考生。
+            var rk = S(r, "resumeKey");
+            if (!string.IsNullOrEmpty(rk))
+            {
+                LocalCache.SaveResume(new Dictionary<string, object>
+                {
+                    { "sessionId", SessionId },
+                    { "studentCode", StudentCode },
+                    { "resumeKey", rk },
+                    { "machineId", MachineId.Get() },
+                    { "baseUrl", BaseUrl },
+                    { "sessionName", SessionName }
+                });
+            }
             return r;
+        }
+
+        /// <summary>
+        /// 令牌静默续期。只在「服务端重启丢令牌」或「令牌过期」时用；
+        /// 返回 false 表示凭证也失效了（真的重置过考试），由调用方决定是否回登录页。
+        /// </summary>
+        public bool TryResume()
+        {
+            var r = LocalCache.LoadResume();
+            if (r.Count == 0) return false;
+            var rk = S(r, "resumeKey");
+            if (string.IsNullOrEmpty(rk)) return false;
+            int sid = I(r, "sessionId");
+            if (sid <= 0 || (SessionId > 0 && sid != SessionId)) return false;
+            var code = S(r, "studentCode");
+            if (string.IsNullOrEmpty(code)) code = StudentCode;
+            if (string.IsNullOrEmpty(BaseUrl)) BaseUrl = S(r, "baseUrl");
+            if (string.IsNullOrEmpty(BaseUrl)) return false;
+
+            var d = Post("/api/client/resume", new Dictionary<string, object>
+            {
+                { "sessionId", sid },
+                { "studentCode", code },
+                { "resumeKey", rk },
+                { "machineId", MachineId.Get() }
+            });
+            var t = S(d, "token");
+            if (string.IsNullOrEmpty(t)) return false;
+            Token = t;
+            if (SessionId <= 0) SessionId = sid;
+            return true;
         }
 
         public Dictionary<string, object> GetState() { return Get("/api/client/state"); }
