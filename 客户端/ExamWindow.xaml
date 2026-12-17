@@ -108,7 +108,7 @@
                     <Ellipse x:Name="DotNet" Width="8" Height="8" Fill="#12B76A" VerticalAlignment="Center"/>
                     <TextBlock x:Name="TxtNet" Text="已连接" FontSize="12" Margin="6,0,16,0" Foreground="{StaticResource TextMuted}"/>
                     <TextBlock x:Name="TxtAutoSave" Text="作答自动保存" FontSize="12" Foreground="{StaticResource TextMuted}"/>
-                    <TextBlock Text="β3.0.0" FontSize="12" Foreground="#B4BAC4" Margin="16,0,0,0"/>
+                    <TextBlock Text="β3.1.0" FontSize="12" Foreground="#B4BAC4" Margin="16,0,0,0"/>
                 </StackPanel>
             </Grid>
         </Border>

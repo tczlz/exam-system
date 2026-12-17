@@ -1273,6 +1273,772 @@ async function saveBoard() {
   }
 }
 
+/* ---------- 公式：结构化输入 + 实时预览，保存为图片插入题干 / 参考答案 / 选项 ---------- */
+/*
+ * 语法是 LaTeX 的一个小子集，够考试用：
+ *   \frac{}{}  \sqrt{}  \sqrt[n]{}  ^{}  _{}  \left( \right)  \text{}
+ *   \sum_{}^{}  \prod_{}^{}  \int_{}^{}  \alpha 等希腊字母  \leq \times \infty 等符号
+ *   其余字符原样排版，中文直接输入即可。
+ * 排版与客户端 WPF 里的 FormulaEngine.cs 保持同一套度量，两边出图一致。
+ */
+const FM_SIZE = 22;
+const FM_FONT = '"Times New Roman", "Cambria Math", "宋体", serif';
+
+const FM_SYMBOLS = {
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', zeta: 'ζ',
+  eta: 'η', theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν',
+  xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', upsilon: 'υ', phi: 'φ', varphi: 'ϕ',
+  chi: 'χ', psi: 'ψ', omega: 'ω', Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ',
+  Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+  pm: '±', mp: '∓', times: '×', div: '÷', cdot: '·', ast: '∗', leq: '≤', le: '≤', geq: '≥',
+  ge: '≥', neq: '≠', ne: '≠', approx: '≈', equiv: '≡', infty: '∞', propto: '∝', therefore: '∴',
+  because: '∵', in: '∈', notin: '∉', subset: '⊂', subseteq: '⊆', cup: '∪', cap: '∩',
+  emptyset: 'Ø', forall: '∀', exists: '∃', partial: '∂', nabla: '∇', angle: '∠', perp: '⊥',
+  parallel: '∥', triangle: '△', square: '□', degree: '°', prime: '′', circ: '∘', cdots: '⋯',
+  ldots: '…', dots: '…', rightarrow: '→', Rightarrow: '⇒', leftarrow: '←',
+  leftrightarrow: '↔', uparrow: '↑', downarrow: '↓', to: '→', gets: '←', mapsto: '↦',
+  sim: '∼', mid: '|', colon: ':'
+};
+
+const FM_FUNCS = ['sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'arcsin', 'arccos', 'arctan',
+  'log', 'ln', 'lg', 'exp', 'lim', 'max', 'min', 'sup', 'inf', 'det', 'gcd', 'mod'];
+
+/* ---------- 词法 ---------- */
+function fmTokenize(src) {
+  const out = [];
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '\\') {
+      let j = i + 1, name = '';
+      if (j < src.length && /[A-Za-z]/.test(src[j])) {
+        while (j < src.length && /[A-Za-z]/.test(src[j])) name += src[j++];
+      } else { name = src[j] || ''; j++; }
+      out.push({ t: 'cmd', v: name });
+      i = j;
+      continue;
+    }
+    if (c === '{' || c === '}' || c === '^' || c === '_' || c === '[' || c === ']') {
+      out.push({ t: c }); i++; continue;
+    }
+    if (/\s/.test(c)) { out.push({ t: 'sp' }); i++; continue; }
+    out.push({ t: 'ch', v: c }); i++;
+  }
+  return out;
+}
+
+/* ---------- 语法 ---------- */
+function fmParse(src) {
+  const tk = fmTokenize(String(src == null ? '' : src));
+  let i = 0;
+
+  function delimOf() {
+    const t = tk[i];
+    if (!t) return '';
+    if (t.t === 'ch') { i++; return t.v; }
+    if (t.t === '[') { i++; return '['; }
+    if (t.t === ']') { i++; return ']'; }
+    if (t.t === '{') { i++; return '{'; }
+    if (t.t === '}') { i++; return '}'; }
+    if (t.t === 'cmd') {
+      i++;
+      const m = { lbrace: '{', rbrace: '}', langle: '〈', rangle: '〉', vert: '|', Vert: '‖', '|': '‖' };
+      return m[t.v] != null ? m[t.v] : '|';
+    }
+    i++; return '';
+  }
+
+  function rawGroup() {        // \text{...}：原样取出，不解析
+    let s = '';
+    if (tk[i] && tk[i].t === '{') {
+      i++;
+      let depth = 1;
+      while (i < tk.length) {
+        const x = tk[i];
+        if (x.t === '{') depth++;
+        else if (x.t === '}') { depth--; if (!depth) { i++; break; } }
+        if (depth >= 1) {
+          s += x.t === 'cmd' ? ('\\' + (x.v || '')) : x.t === 'sp' ? ' ' :
+            (x.t === 'ch' ? x.v : (x.t === '^' ? '^' : x.t === '_' ? '_' :
+              x.t === '[' ? '[' : x.t === ']' ? ']' : x.t === '{' ? '{' : ''));
+        }
+        i++;
+      }
+    }
+    return s;
+  }
+
+  function parseRow(stops) {
+    const items = [];
+    while (i < tk.length) {
+      const t = tk[i];
+      if (stops && stops(t)) break;
+      if (t.t === '}' || t.t === ']') break;
+      if (t.t === 'sp') {
+        i++;
+        if (items.length) items.push({ t: 'space', w: 0.18 });
+        continue;
+      }
+      const atom = parseAtom();
+      if (!atom) { i++; continue; }
+      items.push(parseScripts(atom));
+    }
+    return { t: 'row', items };
+  }
+
+  function parseGroupArg() {
+    if (tk[i] && tk[i].t === '{') {
+      i++;
+      const r = parseRow();
+      if (tk[i] && tk[i].t === '}') i++;
+      return r;
+    }
+    const t = tk[i];
+    if (!t) return { t: 'row', items: [] };
+    if (t.t === 'ch') { i++; return { t: 'row', items: [{ t: 'txt', s: t.v }] }; }
+    if (t.t === 'cmd') {
+      const n = t.v; i++;
+      const m = FM_SYMBOLS[n];
+      return { t: 'row', items: [{ t: 'txt', s: m != null ? m : n, upright: true }] };
+    }
+    return { t: 'row', items: [] };
+  }
+
+  function parseScripts(base) {
+    let sup = null, sub = null;
+    while (i < tk.length && (tk[i].t === '^' || tk[i].t === '_')) {
+      const k = tk[i].t; i++;
+      const g = parseGroupArg();
+      if (k === '^') sup = g; else sub = g;
+    }
+    if (!sup && !sub) return base;
+    if (base.t === 'big') {          // 求和/积分/连乘的上下限放到正上/正下
+      if (sup) base.sup = sup;
+      if (sub) base.sub = sub;
+      return base;
+    }
+    return { t: 'scr', base: base, sup: sup, sub: sub };
+  }
+
+  function parseAtom() {
+    const t = tk[i];
+    if (!t) return null;
+    if (t.t === 'ch') { i++; return { t: 'txt', s: t.v }; }
+    if (t.t === '{') {
+      i++;
+      const r = parseRow();
+      if (tk[i] && tk[i].t === '}') i++;
+      return r;
+    }
+    if (t.t === 'cmd') {
+      i++;
+      const n = t.v;
+      if (n === 'frac') {
+        const a = parseGroupArg();
+        const b = parseGroupArg();
+        return { t: 'frac', num: a, den: b };
+      }
+      if (n === 'sqrt') {
+        let idx = null;
+        if (tk[i] && tk[i].t === '[') {
+          i++;
+          idx = parseRow(function (x) { return x.t === ']'; });
+          if (tk[i] && tk[i].t === ']') i++;
+        }
+        const body = parseGroupArg();
+        return { t: 'sqrt', idx: idx, body: body };
+      }
+      if (n === 'text') return { t: 'txt', s: rawGroup(), upright: true };
+      if (n === 'left') {
+        const l = delimOf();
+        const body = parseRow(function (x) { return x.t === 'cmd' && x.v === 'right'; });
+        let r = '';
+        if (tk[i] && tk[i].t === 'cmd' && tk[i].v === 'right') { i++; r = delimOf(); }
+        return { t: 'delim', l: l, r: r, body: body };
+      }
+      if (n === 'sum' || n === 'prod' || n === 'int' || n === 'oint') {
+        const g = { sum: '∑', prod: '∏', int: '∫', oint: '∮' }[n];
+        return { t: 'big', op: g };
+      }
+      if (n === ' ' || n === ',' || n === ';' || n === ':') return { t: 'space', w: n === ' ' ? 0.22 : 0.16 };
+      if (n === 'quad') return { t: 'space', w: 1.0 };
+      if (n === 'qquad') return { t: 'space', w: 2.0 };
+      if (n === '!') return { t: 'space', w: -0.12 };
+      const m = FM_SYMBOLS[n];
+      if (m != null) return { t: 'txt', s: m, upright: true };
+      if (FM_FUNCS.indexOf(n) >= 0) return { t: 'txt', s: n, upright: true };
+      return { t: 'txt', s: n, upright: true };   // 未知命令按字面显示，不中断编辑
+    }
+    i++;
+    return null;
+  }
+
+  const ast = parseRow();
+  return ast;
+}
+
+/* ---------- 度量与绘制 ---------- */
+let FM_MCTX = null;
+function fmCtx() {
+  if (!FM_MCTX) {
+    const c = document.createElement('canvas');
+    c.width = 8; c.height = 8;
+    FM_MCTX = c.getContext('2d');
+  }
+  return FM_MCTX;
+}
+function fmIsCjk(s) { return /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(s); }
+
+/* 运算符两侧自动留白：关系符宽一点，二元运算符窄一点，正负号只留很小 */
+const FM_REL_CH = '=<>≤≥≠≈≡⇒→←↔∴∵∈∉⊂⊆∝';
+const FM_BIN_CH = '+-±∓×÷·∪∩';
+function fmCharClass(ch) {
+  if (!ch) return '';
+  if (FM_REL_CH.indexOf(ch) >= 0) return 'rel';
+  if (FM_BIN_CH.indexOf(ch) >= 0) return 'bin';
+  if (/[\u4e00-\u9fff]/.test(ch)) return 'cjk';
+  if (/[A-Za-z0-9]/.test(ch)) return 'lat';
+  if ('([{'.indexOf(ch) >= 0) return 'open';
+  return '';
+}
+/** 同一行里相邻两个元素之间要不要留白 */
+function fmGapOf(items, k, size) {
+  const cur = items[k], prev = items[k - 1];
+  if (!prev) return 0;
+  const a = prev.t === 'txt' ? (prev.s || '').slice(-1) : '';
+  const b = cur.t === 'txt' ? (cur.s || '').charAt(0) : '';
+  const ca = fmCharClass(a), cb = fmCharClass(b);
+  if (!a && !b) return 0.10 * size;
+  if (ca === 'rel' || cb === 'rel') return 0.24 * size;
+  if (ca === 'bin' || cb === 'bin') {
+    if (ca === 'bin' && (a === '-' || a === '+')) {     // 正负号：行首、运算符或左括号之后
+      const p2 = items[k - 2];
+      const c2 = p2 && p2.t === 'txt' ? fmCharClass((p2.s || '').slice(-1)) : '';
+      if (!p2 || c2 === 'bin' || c2 === 'rel' || c2 === 'open') return 0.04 * size;
+    }
+    return 0.20 * size;
+  }
+  if ((ca === 'cjk' && cb === 'lat') || (ca === 'lat' && cb === 'cjk')) return 0.14 * size;
+  if (prev.t !== 'txt' && (cb === 'lat' || cb === '')) return 0.10 * size;
+  return 0;
+}
+
+function fmItalicOf(node) {
+  if (node.upright) return false;
+  return /^[A-Za-z]$/.test(node.s || '');
+}
+function fmTextWidth(s, size, italic) {
+  if (!s) return 0;
+  const ctx = fmCtx();
+  ctx.font = (italic ? 'italic ' : 'normal ') + size + 'px ' + FM_FONT;
+  return ctx.measureText(s).width;
+}
+function fmTextAsc(s, size) { return (fmIsCjk(s) ? 0.88 : 0.72) * size; }
+function fmTextDesc(s, size) { return (fmIsCjk(s) ? 0.14 : 0.22) * size; }
+
+function fmMeasure(node, size) {
+  let m;
+  switch (node.t) {
+    case 'row': {
+      let w = 0, asc = 0, desc = 0;
+      node.items.forEach(function (it, k) {
+        const p = fmMeasure(it, size);
+        const pad = fmGapOf(node.items, k, size);
+        it.padL = pad;
+        w += pad + p.w;
+        if (p.asc > asc) asc = p.asc;
+        if (p.desc > desc) desc = p.desc;
+      });
+      m = { w: w, asc: asc, desc: desc };
+      break;
+    }
+    case 'space': m = { w: node.w * size, asc: 0, desc: 0 }; break;
+    case 'txt': {
+      const s = node.s || '';
+      m = {
+        w: fmTextWidth(s, size, fmItalicOf(node)),
+        asc: fmTextAsc(s, size),
+        desc: fmTextDesc(s, size)
+      };
+      break;
+    }
+    case 'frac': {
+      const s2 = Math.max(9, size * 0.9);
+      const a = fmMeasure(node.num, s2);
+      const b = fmMeasure(node.den, s2);
+      const axis = 0.28 * size, gap = 0.16 * size, bar = Math.max(1, 0.045 * size);
+      m = {
+        w: Math.max(a.w, b.w) + 0.24 * size,
+        asc: axis + gap + bar / 2 + a.asc + a.desc,
+        desc: b.asc + b.desc + gap + bar / 2 - axis
+      };
+      break;
+    }
+    case 'sqrt': {
+      const s2 = size * 0.98;
+      const b = fmMeasure(node.body, s2);
+      const signW = 0.52 * size;
+      let w = signW + b.w + 0.10 * size;
+      let asc = b.asc + 0.16 * size;
+      let desc = b.desc + 0.06 * size;
+      if (node.idx) {
+        const im = fmMeasure(node.idx, Math.max(9, size * 0.62));
+        w += im.w;
+      }
+      m = { w: w, asc: asc, desc: desc };
+      break;
+    }
+    case 'scr': {
+      const b = fmMeasure(node.base, size);
+      const s2 = Math.max(9, size * 0.7);
+      const up = node.sup ? fmMeasure(node.sup, s2) : null;
+      const dn = node.sub ? fmMeasure(node.sub, s2) : null;
+      const supOff = 0.40 * size, subOff = 0.14 * size;
+      let w = b.w + 0.03 * size + Math.max(up ? up.w : 0, dn ? dn.w : 0);
+      let asc = b.asc, desc = b.desc;
+      if (up) asc = Math.max(asc, supOff + up.asc);
+      if (dn) desc = Math.max(desc, subOff + dn.desc);
+      m = { w: w, asc: asc, desc: desc };
+      break;
+    }
+    case 'big': {
+      const gs = 1.55 * size;
+      const gw = fmTextWidth(node.op, gs, false);
+      let w = gw;
+      let asc = 0.70 * gs - 0.28 * size;
+      let desc = 0.25 * gs + 0.28 * size;
+      const s2 = Math.max(9, size * 0.66);
+      if (node.sup) { const u = fmMeasure(node.sup, s2); w = Math.max(w, u.w); asc += 0.10 * size + u.asc + u.desc; }
+      if (node.sub) { const d = fmMeasure(node.sub, s2); w = Math.max(w, d.w); desc += 0.10 * size + d.asc + d.desc; }
+      m = { w: w, asc: asc, desc: desc };
+      break;
+    }
+    case 'delim': {
+      const b = fmMeasure(node.body, size);
+      const sw = 0.22 * size, pad = 0.06 * size;
+      m = {
+        w: b.w + 2 * (sw + pad),
+        asc: Math.max(b.asc, 0.78 * size),
+        desc: Math.max(b.desc, 0.26 * size)
+      };
+      break;
+    }
+    default:
+      m = { w: 0, asc: 0, desc: 0 };
+  }
+  m.size = size;
+  node.m = m;
+  return m;
+}
+
+function fmBracket(ctx, ch, x, top, bot, w, size) {
+  const lw = Math.max(1, 0.055 * size);
+  ctx.lineWidth = lw;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const mid = (top + bot) / 2;
+  if (ch === '(' || ch === ')' || ch === '{' || ch === '}' || ch === '〈' || ch === '〉') {
+    const sign = (ch === ')' || ch === '}' || ch === '〉') ? -1 : 1;
+    const spine = x + w * (sign > 0 ? 0.72 : 0.28);
+    const bulge = x + w * (sign > 0 ? 0.12 : 0.88);
+    ctx.beginPath();
+    ctx.moveTo(spine, top);
+    ctx.quadraticCurveTo(bulge, mid, spine, bot);
+    ctx.stroke();
+    return;
+  }
+  if (ch === '[' || ch === ']') {
+    const sign = ch === ']' ? -1 : 1;
+    const spine = x + w * (sign > 0 ? 0.20 : 0.80);
+    const tip = x + w * (sign > 0 ? 0.68 : 0.32);
+    ctx.beginPath();
+    ctx.moveTo(tip, top);
+    ctx.lineTo(spine, top);
+    ctx.lineTo(spine, bot);
+    ctx.lineTo(tip, bot);
+    ctx.stroke();
+    return;
+  }
+  if (ch === '‖') {
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.32, top); ctx.lineTo(x + w * 0.32, bot);
+    ctx.moveTo(x + w * 0.68, top); ctx.lineTo(x + w * 0.68, bot);
+    ctx.stroke();
+    return;
+  }
+  // 竖线与其余符号
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.5, top);
+  ctx.lineTo(x + w * 0.5, bot);
+  ctx.stroke();
+}
+
+function fmPaint(node, ctx, x, y, size) {
+  const m = node.m || fmMeasure(node, size);
+  switch (node.t) {
+    case 'row': {
+      let cx = x;
+      node.items.forEach(function (it) {
+        cx += it.padL || 0;
+        fmPaint(it, ctx, cx, y, size);
+        cx += it.m.w;
+      });
+      return;
+    }
+    case 'space': return;
+    case 'txt': {
+      const s = node.s || '';
+      if (!s) return;
+      ctx.save();
+      ctx.font = (fmItalicOf(node) ? 'italic ' : 'normal ') + size + 'px ' + FM_FONT;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(s, x, y);
+      ctx.restore();
+      return;
+    }
+    case 'frac': {
+      const s2 = Math.max(9, size * 0.9);
+      const axis = 0.28 * size, gap = 0.16 * size, bar = Math.max(1, 0.045 * size);
+      const barY = y - axis;
+      const barW = Math.max(node.num.m.w, node.den.m.w) + 0.24 * size;
+      ctx.fillRect(x + (m.w - barW) / 2, barY - bar / 2, barW, bar);
+      fmPaint(node.num, ctx, x + (m.w - node.num.m.w) / 2, barY - bar / 2 - gap - node.num.m.desc, s2);
+      fmPaint(node.den, ctx, x + (m.w - node.den.m.w) / 2, barY + bar / 2 + gap + node.den.m.asc, s2);
+      return;
+    }
+    case 'sqrt': {
+      const s2 = size * 0.98;
+      const b = node.body.m;
+      const signW = 0.52 * size;
+      const idxW = node.idx ? node.idx.m.w : 0;
+      const top = y - (b.asc + 0.16 * size);
+      const bx = x + idxW;
+      ctx.save();
+      ctx.lineWidth = Math.max(1, 0.05 * size);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bx, y - Math.max(0.16 * size, b.asc * 0.34));
+      ctx.lineTo(bx + 0.22 * signW, y - Math.max(0.10 * size, b.asc * 0.18));
+      ctx.lineTo(bx + 0.52 * signW, y + 0.10 * size);
+      ctx.lineTo(bx + signW, top);
+      ctx.lineTo(bx + signW + b.w + 0.10 * size, top);
+      ctx.stroke();
+      ctx.restore();
+      if (node.idx) {
+        fmPaint(node.idx, ctx, x, top + 0.02 * size + node.idx.m.asc * 0.55, Math.max(9, size * 0.62));
+      }
+      fmPaint(node.body, ctx, bx + signW + 0.04 * size, y, s2);
+      return;
+    }
+    case 'scr': {
+      const s2 = Math.max(9, size * 0.7);
+      fmPaint(node.base, ctx, x, y, size);
+      const sx = x + node.base.m.w + 0.02 * size;
+      if (node.sup) fmPaint(node.sup, ctx, sx, y - 0.40 * size, s2);
+      if (node.sub) fmPaint(node.sub, ctx, sx, y + 0.14 * size, s2);
+      return;
+    }
+    case 'big': {
+      const gs = 1.55 * size;
+      const baseY = y + 0.28 * size;
+      ctx.save();
+      ctx.font = 'normal ' + gs + 'px ' + FM_FONT;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      const gw = ctx.measureText(node.op).width;
+      ctx.fillText(node.op, x + (m.w - gw) / 2, baseY);
+      ctx.restore();
+      const s2 = Math.max(9, size * 0.66);
+      if (node.sup) {
+        fmPaint(node.sup, ctx, x + (m.w - node.sup.m.w) / 2,
+          baseY - 0.70 * gs - 0.10 * size - node.sup.m.desc, s2);
+      }
+      if (node.sub) {
+        fmPaint(node.sub, ctx, x + (m.w - node.sub.m.w) / 2,
+          baseY + 0.25 * gs + 0.10 * size + node.sub.m.asc, s2);
+      }
+      return;
+    }
+    case 'delim': {
+      const b = node.body.m;
+      const sw = 0.22 * size, pad = 0.06 * size;
+      const top = y - b.asc, bot = y + b.desc;
+      if (node.l) fmBracket(ctx, node.l, x, top, bot, sw, size);
+      if (node.r) fmBracket(ctx, node.r, x + m.w - sw, top, bot, sw, size);
+      fmPaint(node.body, ctx, x + sw + pad, y, size);
+      return;
+    }
+    default: return;
+  }
+}
+
+/** 把公式渲染成画布；size 为逻辑字号，scale 为像素倍率（2 = 导出清晰） */
+function fmRenderCanvas(src, size, scale) {
+  size = size || FM_SIZE;
+  scale = scale || 2;
+  const ast = fmParse(src);
+  const m = fmMeasure(ast, size);
+  const padX = Math.round(size * 0.26), padY = Math.round(size * 0.16);
+  const w = Math.max(1, Math.ceil(m.w + padX * 2));
+  const h = Math.max(1, Math.ceil(m.asc + m.desc + padY * 2));
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(w * scale));
+  cv.height = Math.max(1, Math.round(h * scale));
+  const ctx = cv.getContext('2d');
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#111111';
+  ctx.strokeStyle = '#111111';
+  ctx.textBaseline = 'alphabetic';
+  fmPaint(ast, ctx, padX, padY + m.asc, size);
+  return { canvas: cv, w: w, h: h, empty: !String(src == null ? '' : src).trim() };
+}
+
+// 测试用：直接拿公式的 PNG dataURL
+window.fmRenderDataUrl = function (src, size) {
+  return fmRenderCanvas(src, size || FM_SIZE, 2).canvas.toDataURL('image/png');
+};
+
+/* ---------- 公式窗口 ---------- */
+const FM_PAL = {
+  tpl: [
+    { k: '分式', v: '\\frac{}{}' },
+    { k: '根式', v: '\\sqrt{}' },
+    { k: 'n 次根', v: '\\sqrt[3]{}' },
+    { k: '上标', v: '^{}' },
+    { k: '下标', v: '_{}' },
+    { k: '角标', v: '_{}^{}' },
+    { k: '求和', v: '\\sum_{i=1}^{n} ' },
+    { k: '连乘', v: '\\prod_{i=1}^{n} ' },
+    { k: '积分', v: '\\int_{a}^{b} ' },
+    { k: '圆括号', v: '\\left( \\right)' },
+    { k: '方括号', v: '\\left[ \\right]' },
+    { k: '绝对值', v: '\\left| \\right|' },
+    { k: '分段说明', v: '\\text{}' },
+    { k: '约等', v: '\\approx ' },
+    { k: '不等', v: '\\neq ' },
+    { k: '小于等于', v: '\\leq ' },
+    { k: '大于等于', v: '\\geq ' },
+    { k: '无穷', v: '\\infty ' },
+    { k: '正负', v: '\\pm ' },
+    { k: '乘号', v: '\\times ' }
+  ],
+  sym: [
+    { k: 'α', v: '\\alpha ' }, { k: 'β', v: '\\beta ' }, { k: 'γ', v: '\\gamma ' },
+    { k: 'δ', v: '\\delta ' }, { k: 'ε', v: '\\varepsilon ' }, { k: 'θ', v: '\\theta ' },
+    { k: 'λ', v: '\\lambda ' }, { k: 'μ', v: '\\mu ' }, { k: 'π', v: '\\pi ' },
+    { k: 'ρ', v: '\\rho ' }, { k: 'σ', v: '\\sigma ' }, { k: 'φ', v: '\\varphi ' },
+    { k: 'ω', v: '\\omega ' }, { k: 'Δ', v: '\\Delta ' }, { k: 'Σ', v: '\\Sigma ' },
+    { k: 'Ω', v: '\\Omega ' }, { k: '±', v: '\\pm ' }, { k: '×', v: '\\times ' },
+    { k: '÷', v: '\\div ' }, { k: '·', v: '\\cdot ' }, { k: '≤', v: '\\leq ' },
+    { k: '≥', v: '\\geq ' }, { k: '≠', v: '\\neq ' }, { k: '≈', v: '\\approx ' },
+    { k: '≡', v: '\\equiv ' }, { k: '∞', v: '\\infty ' }, { k: '∝', v: '\\propto ' },
+    { k: '∈', v: '\\in ' }, { k: '∉', v: '\\notin ' }, { k: '⊂', v: '\\subset ' },
+    { k: '∪', v: '\\cup ' }, { k: '∩', v: '\\cap ' }, { k: '∀', v: '\\forall ' },
+    { k: '∃', v: '\\exists ' }, { k: '∂', v: '\\partial ' }, { k: '∇', v: '\\nabla ' },
+    { k: '→', v: '\\rightarrow ' }, { k: '⇒', v: '\\Rightarrow ' }, { k: '↔', v: '\\leftrightarrow ' },
+    { k: '∴', v: '\\therefore ' }, { k: '∵', v: '\\because ' }, { k: '∠', v: '\\angle ' },
+    { k: '⊥', v: '\\perp ' }, { k: '∥', v: '\\parallel ' }, { k: '△', v: '\\triangle ' },
+    { k: '°', v: '\\degree ' }, { k: '′', v: '\\prime ' }, { k: '···', v: '\\cdots ' }
+  ],
+  fn: FM_FUNCS.map(function (f) { return { k: f, v: '\\' + f + ' ' }; })
+};
+
+let FMW = null, FM_TARGET = null, FM_TAB = 'tpl', FM_TIMER = null;
+
+function openFormula(sel) {
+  const target = typeof sel === 'string' ? $(sel) : sel;
+  if (!target) { toast('找不到公式要插入的位置'); return; }
+  if (!FMW) buildFormula();
+  FM_TARGET = target;
+  if (document.activeElement !== target && target.setSelectionRange) {
+    try { target.setSelectionRange(target.value.length, target.value.length); } catch (e) { }
+  }
+  FM_TAB = 'tpl';
+  FMW.mask.classList.remove('hidden');
+  renderFormulaPalette();
+  const src = FMW.src;
+  src.value = '';
+  src.focus();
+  formulaPreview();
+}
+
+function closeFormula() {
+  if (!FMW) return;
+  FMW.mask.classList.add('hidden');
+  FM_TARGET = null;
+}
+
+function buildFormula() {
+  const mask = document.createElement('div');
+  mask.className = 'bd-mask hidden';
+  mask.innerHTML = `
+    <div class="bd-win fm-win" role="dialog" aria-label="公式">
+      <div class="bd-head">
+        <span class="bd-title">公式</span>
+        <span class="bd-tip">点模板或符号插入，也可以在输入框直接写：\\frac{}{}、x^2、\\sqrt{}、\\alpha；Esc 关闭</span>
+        <button type="button" class="bd-x" id="fm-x" title="关闭">×</button>
+      </div>
+      <div class="fm-body">
+        <div class="fm-left">
+          <div class="fm-tabs" id="fm-tabs">
+            <button type="button" data-tab="tpl" class="on">模板</button>
+            <button type="button" data-tab="sym">符号</button>
+            <button type="button" data-tab="fn">函数</button>
+          </div>
+          <div class="fm-palette" id="fm-pal"></div>
+        </div>
+        <div class="fm-right">
+          <textarea id="fm-src" class="fm-src" spellcheck="false" wrap="off"
+            placeholder="例如：x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}"></textarea>
+          <div class="fm-prev-box">
+            <div class="fm-prev-label">预览</div>
+            <div class="fm-prev-stage"><canvas id="fm-prev" class="fm-prev"></canvas></div>
+          </div>
+          <div class="fm-msg hint" id="fm-msg">插入后按图片保存，题干、参考答案、选项、考生作答和导出都按原样显示。</div>
+        </div>
+      </div>
+      <div class="bd-foot">
+        <button type="button" class="btn primary" id="fm-ok">插入</button>
+        <button type="button" class="btn" id="fm-cancel">取消</button>
+        <span class="bd-grow"></span>
+        <span class="hint">常用写法：分式 \\frac{a}{b}，平方 x^{2}，根号 \\sqrt{3}，求和 \\sum_{i=1}^{n}</span>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+
+  FMW = {
+    mask: mask,
+    src: mask.querySelector('#fm-src'),
+    prev: mask.querySelector('#fm-prev'),
+    msg: mask.querySelector('#fm-msg'),
+    pal: mask.querySelector('#fm-pal')
+  };
+
+  mask.querySelector('#fm-x').onclick = closeFormula;
+  mask.querySelector('#fm-cancel').onclick = closeFormula;
+  mask.querySelector('#fm-ok').onclick = saveFormula;
+  mask.querySelectorAll('#fm-tabs button').forEach(function (b) {
+    b.onclick = function () {
+      FM_TAB = b.dataset.tab;
+      mask.querySelectorAll('#fm-tabs button').forEach(function (x) {
+        x.classList.toggle('on', x === b);
+      });
+      renderFormulaPalette();
+      FMW.src.focus();
+    };
+  });
+  FMW.src.addEventListener('input', function () {
+    if (FM_TIMER) clearTimeout(FM_TIMER);
+    FM_TIMER = setTimeout(formulaPreview, 120);
+  });
+  mask.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.stopPropagation(); closeFormula(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); saveFormula(); }
+  });
+  mask.addEventListener('mousedown', function (e) {
+    if (e.target === mask) closeFormula();
+  });
+}
+
+function renderFormulaPalette() {
+  if (!FMW) return;
+  const list = FM_PAL[FM_TAB] || [];
+  const isSym = FM_TAB !== 'fn';
+  FMW.pal.innerHTML = list.map(function (it, i) {
+    const cls = 'fm-chip' + (FM_TAB === 'sym' ? ' sym' : '');
+    const title = it.v.replace(/"/g, '&quot;');
+    return `<button type="button" class="${cls}" data-i="${i}" title="${title}">${esc(it.k)}</button>`;
+  }).join('');
+  FMW.pal.querySelectorAll('.fm-chip').forEach(function (b) {
+    b.onclick = function () {
+      const it = list[Number(b.dataset.i)];
+      if (it) formulaInsert(it.v);
+    };
+  });
+  if (!list.length) FMW.pal.innerHTML = '<span class="hint">没有可用的条目</span>';
+}
+
+function formulaInsert(v) {
+  const ta = FMW.src;
+  const s = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
+  const e = ta.selectionEnd == null ? s : ta.selectionEnd;
+  ta.value = ta.value.slice(0, s) + v + ta.value.slice(e);
+  let caret = s + v.length;
+  const i1 = v.indexOf('{}');
+  if (i1 >= 0) caret = s + i1 + 1;
+  ta.selectionStart = ta.selectionEnd = caret;
+  ta.focus();
+  formulaPreview();
+}
+
+function formulaPreview() {
+  if (!FMW) return;
+  const src = FMW.src.value;
+  const cv = FMW.prev;
+  if (!src.trim()) {
+    cv.width = 2; cv.height = 2;
+    const c0 = cv.getContext('2d');
+    c0.fillStyle = '#fff'; c0.fillRect(0, 0, 2, 2);
+    FMW.msg.textContent = '还没有输入公式。点左侧模板或直接键入，例如 \\frac{1}{2}。';
+    FMW.msg.className = 'fm-msg hint';
+    return;
+  }
+  let r;
+  try { r = fmRenderCanvas(src, FM_SIZE, 2); }
+  catch (err) {
+    FMW.msg.textContent = '公式写法有误：' + err.message;
+    FMW.msg.className = 'fm-msg bad';
+    return;
+  }
+  cv.width = r.canvas.width;
+  cv.height = r.canvas.height;
+  cv.getContext('2d').drawImage(r.canvas, 0, 0);
+  const px = Math.round(r.w), py = Math.round(r.h);
+  if (r.w > 3600) {
+    FMW.msg.textContent = '公式太宽（' + px + ' 像素），建议拆成两行或缩短。';
+    FMW.msg.className = 'fm-msg warn';
+  } else {
+    FMW.msg.textContent = '预览尺寸 ' + px + '×' + py + ' 像素；插入后按图片保存，导出与打印都按原样显示。';
+    FMW.msg.className = 'fm-msg hint';
+  }
+}
+
+async function saveFormula() {
+  if (!FMW) return;
+  const src = FMW.src.value.trim();
+  if (!src) { toast('请先输入公式'); return; }
+  const btn = FMW.mask.querySelector('#fm-ok');
+  btn.disabled = true;
+  toast('公式图片上传中…');
+  try {
+    const r = fmRenderCanvas(src, FM_SIZE, 2);
+    if (r.w > 6000) throw new Error('公式太宽，请拆行');
+    // 2 倍超采样后缩回 1 倍：网页显示按原尺寸（与画板一致），文字更锐利
+    const out = document.createElement('canvas');
+    out.width = r.w;
+    out.height = r.h;
+    const octx = out.getContext('2d');
+    octx.fillStyle = '#ffffff';
+    octx.fillRect(0, 0, r.w, r.h);
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
+    octx.drawImage(r.canvas, 0, 0, r.w, r.h);
+    const base64 = out.toDataURL('image/png');
+    const d = await api('/api/media/upload', { name: '公式.png', ext: 'png', base64: base64 });
+    insertAtCursor(FM_TARGET, `[[img:${d.id}]]`);
+    closeFormula();
+    toast('公式已插入');
+  } catch (err) {
+    toast('公式插入失败：' + err.message, 3500);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 /* ---------- 题库：目录树 + 题目列表 ---------- */
 let Q_TYPE = '';
 let Q_FOLDER = -2;        // -2=全部，-1=根目录，>0=指定文件夹
@@ -2065,6 +2831,7 @@ function qeToolbarHtml() {
     <button type="button" class="qt" title="插入一条填空横线" onclick="qeInsert('______')">＿ 填空位</button>
     <button type="button" class="qt" title="插入图片（也可直接粘贴截图）" onclick="pickImageFor('#nq-stem')">图片</button>
     <button type="button" class="qt" title="打开画板手写作图，保存后插入为图片" onclick="openBoard('#nq-stem')">画板</button>
+    <button type="button" class="qt" title="插入数学公式：分式、根式、上下标、求和积分等" onclick="openFormula('#nq-stem')">公式</button>
     <span class="qt-sep"></span>
     <button type="button" class="qt" title="放大 / 还原编辑区" onclick="qeBig(this)">⤢ 放大</button>
     <button type="button" class="qt" title="清空题干" onclick="qeClearStem()">⌫ 清空</button>`;
@@ -2202,6 +2969,7 @@ function optionRowHtml(key, text, on) {
     <span class="opt-tick">✓</span>
     <textarea class="opt-text" data-key="${key}" rows="2" style="resize:none" onclick="event.stopPropagation()" placeholder="选项内容，可粘贴截图">${esc(text || '')}</textarea>
     <button type="button" class="opt-act" title="插入图片" onclick="event.stopPropagation();pickImageFor(this.closest('.opt-row').querySelector('.opt-text'))">图</button>
+    <button type="button" class="opt-act" title="插入公式" onclick="event.stopPropagation();openFormula(this.closest('.opt-row').querySelector('.opt-text'))">∑</button>
     <button type="button" class="opt-del" title="删除该选项" onclick="event.stopPropagation();removeOptionRow(this)">×</button>
   </div>`;
 }
@@ -2362,6 +3130,7 @@ function renderAnswerArea(q) {
         <div class="qe-toolbar">
           <button type="button" class="qt" title="插入图片（也可直接粘贴截图）" onclick="pickImageFor('#nq-ref')">图片</button>
           <button type="button" class="qt" title="打开画板手写作图，保存后插入为图片" onclick="openBoard('#nq-ref')">画板</button>
+          <button type="button" class="qt" title="插入数学公式：分式、根式、上下标、求和积分等" onclick="openFormula('#nq-ref')">公式</button>
           <button type="button" class="qt" title="插入答题横线" onclick="qeInsertRef('______')">＿ 答题横线</button>
           <span class="qt-sep"></span>
           <span class="qt" style="cursor:default;color:#9aa1ab">本题由教师人工评分</span>

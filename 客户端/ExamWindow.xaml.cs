@@ -651,9 +651,20 @@ namespace ExamSystem.Client
                     btnBoard.Click += BtnBoard_Click;
                     toolRow.Children.Add(btnBoard);
 
+                    var btnFormula = new Button
+                    {
+                        Content = "公式（分式/根式/上下标）",
+                        Style = (Style)Application.Current.Resources["GhostButton"],
+                        Padding = new Thickness(12, 0, 12, 0),
+                        Margin = new Thickness(8, 0, 0, 0),
+                        Tag = qid
+                    };
+                    btnFormula.Click += BtnFormula_Click;
+                    toolRow.Children.Add(btnFormula);
+
                     var imgTip = new TextBlock
                     {
-                        Text = "支持 jpg / png / bmp，单张不超过 5MB；公式、图表可用画板手写",
+                        Text = "支持 jpg / png / bmp，单张不超过 5MB；手写作图用画板，数学式子用公式",
                         FontSize = 11,
                         Foreground = new SolidColorBrush(Color.FromRgb(0x6B, 0x72, 0x80)),
                         VerticalAlignment = VerticalAlignment.Center,
@@ -2062,6 +2073,33 @@ namespace ExamSystem.Client
             catch (Exception ex)
             {
                 MessageBox.Show("画板图片上传失败：" + ex.Message, "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        // ==================== 公式（结构化输入，插入为图片） ====================
+
+        private async void BtnFormula_Click(object sender, RoutedEventArgs e)
+        {
+            var qid = Convert.ToInt32(((Button)sender).Tag);
+            if (_uiLocked) return;
+
+            var dlg = new FormulaWindow { Owner = this };
+            bool ok;
+            try { ok = dlg.ShowDialog() == true; }
+            catch (Exception ex)
+            {
+                MessageBox.Show("打开公式编辑器失败：" + ex.Message, "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (!ok || dlg.ResultPng == null || dlg.ResultPng.Length == 0) return;
+
+            try
+            {
+                await UploadAnswerImageAsync(qid, dlg.ResultPng, ".png", "公式.png");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("公式插入失败：" + ex.Message, "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 

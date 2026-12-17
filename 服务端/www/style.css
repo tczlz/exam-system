@@ -521,6 +521,32 @@ td.wrap{white-space:normal;max-width:420px}
 .bd-width b{font-weight:600;color:#475467;min-width:16px;text-align:center}
 .bd-grow{flex:1}
 
+/* 公式窗口 */
+.fm-win{width:min(1000px,94vw);height:min(640px,90vh)}
+.fm-body{flex:1;min-height:0;display:flex;gap:12px;padding:12px 16px 0}
+.fm-left{width:300px;flex:none;display:flex;flex-direction:column;min-height:0;background:#fff;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.fm-tabs{display:flex;flex:none;border-bottom:1px solid var(--line);background:#fafbfd}
+.fm-tabs button{flex:1;height:36px;border:none;background:none;font-size:13px;color:#55606b;cursor:pointer}
+.fm-tabs button.on{color:var(--primary-dark);font-weight:600;box-shadow:inset 0 -2px 0 var(--primary)}
+.fm-palette{flex:1;min-height:0;overflow:auto;padding:10px;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start}
+.fm-chip{min-width:56px;height:30px;padding:0 10px;border:1px solid #e3e6ea;background:#fff;border-radius:6px;
+  font-size:13px;color:#1f2328;cursor:pointer;line-height:1}
+.fm-chip:hover{background:#eef3fb;border-color:#b7d2ff;color:var(--primary-dark)}
+.fm-chip.sym{min-width:34px;padding:0 6px;font-size:16px;font-family:"Times New Roman","Cambria Math",serif}
+.fm-right{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
+.fm-src{width:100%;height:132px;flex:none;padding:10px 12px;border:1px solid var(--line);border-radius:8px;
+  font-family:Consolas,"Courier New",monospace;font-size:14px;line-height:1.6;color:#1f2328;resize:vertical;
+  background:#fff;white-space:pre;overflow:auto}
+.fm-src:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 2px rgba(47,111,237,.12)}
+.fm-prev-box{flex:1;min-height:0;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:8px;background:#fff}
+.fm-prev-label{flex:none;height:30px;display:flex;align-items:center;padding:0 12px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line);background:#fafbfd;border-radius:8px 8px 0 0}
+.fm-prev-stage{flex:1;min-height:0;overflow:auto;padding:14px;display:flex;align-items:flex-start;justify-content:flex-start}
+.fm-prev{max-width:100%;height:auto;image-rendering:auto}
+.fm-msg{flex:none;font-size:12px;line-height:1.6}
+.fm-msg.bad{color:var(--red)}
+.fm-msg.warn{color:#a86b00}
+
+
 /* ===== 断联挂起与失联判决 ===== */
 .monitor-hold{margin:0 0 12px;padding:12px 14px;border:1px solid #f0c36d;border-radius:10px;background:#fff9ec}
 .monitor-hold.hidden{display:none}
