@@ -1,0 +1,1805 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>算法绘图原型（考试内嵌）</title>
+  <link rel="stylesheet" href="katex/katex.min.css">
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: system-ui, "Microsoft YaHei", sans-serif;
+    }
+
+    html, body, .app {
+      height: 100%;
+      width: 100%;
+    }
+
+    .app {
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* 左侧面板 */
+    .sidebar {
+      width: 190px;
+      flex: 0 0 190px;
+      background: #f4f5f7;
+      border-right: 1px solid #d6d8dc;
+      padding: 12px;
+      overflow-y: auto;
+    }
+
+    .sidebar h3 {
+      font-size: 15px;
+      margin-bottom: 10px;
+    }
+
+    .symbol-group {
+      font-size: 12px;
+      color: #666;
+      margin: 10px 0 6px;
+    }
+
+    .item {
+      padding: 8px 10px;
+      margin: 4px 0;
+      background: #fff;
+      border: 1px solid #b9bdc4;
+      border-radius: 6px;
+      cursor: grab;
+      text-align: center;
+      font-size: 13px;
+      user-select: none;
+    }
+
+    .item:hover {
+      background: #eef4ff;
+      border-color: #4a86e8;
+    }
+
+    .item:active {
+      cursor: grabbing;
+    }
+
+    .toolbar {
+      margin-top: 12px;
+    }
+
+    .toolbar button {
+      width: 100%;
+      margin: 4px 0;
+      padding: 7px 8px;
+      cursor: pointer;
+      border: 1px solid #b9bdc4;
+      background: #fff;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+
+    .toolbar button:hover {
+      background: #eef4ff;
+    }
+
+    .toolbar button.active {
+      background: #4a86e8;
+      color: #fff;
+      border-color: #4a86e8;
+    }
+
+    .seg {
+      display: flex;
+      gap: 4px;
+      margin: 4px 0;
+    }
+
+    .seg-btn {
+      flex: 1;
+      padding: 6px 4px;
+      cursor: pointer;
+      border: 1px solid #b9bdc4;
+      background: #fff;
+      border-radius: 6px;
+      font-size: 12px;
+      color: #333;
+    }
+
+    .seg-btn:hover { background: #eef4ff; }
+
+    .seg-btn.active {
+      background: #4a86e8;
+      color: #fff;
+      border-color: #4a86e8;
+    }
+
+    .tip {
+      margin-top: 12px;
+      font-size: 11px;
+      line-height: 1.6;
+      color: #777;
+    }
+
+    /* 画布 */
+    .canvas-wrap {
+      flex: 1;
+      position: relative;
+      background: #fff;
+    }
+
+    .canvas {
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(#eee 1px, transparent 1px),
+        linear-gradient(90deg, #eee 1px, transparent 1px);
+      background-size: 24px 24px;
+      overflow: hidden;
+    }
+
+    .canvas.no-grid {
+      background-image: none;
+    }
+
+    .grid-toggle {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 10px;
+      font-size: 13px;
+      color: #333;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .grid-toggle input {
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+    }
+
+    .edge-layer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .edge-layer .edge {
+      pointer-events: none;
+    }
+
+    .edge-layer .edge-hit {
+      pointer-events: stroke;
+      cursor: pointer;
+    }
+
+    .edge-layer .edge-handle {
+      pointer-events: all;
+      cursor: crosshair;
+      fill: #4a86e8;
+      stroke: #fff;
+      stroke-width: 1.5;
+    }
+
+    .node-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .node {
+      pointer-events: auto;
+    }
+
+    /* 节点 */
+    .node {
+      position: absolute;
+      cursor: move;
+      user-select: none;
+    }
+
+    .node.selected .node-shape {
+      stroke: #4a86e8;
+      stroke-width: 2;
+    }
+
+    .node.dragging {
+      opacity: 0.85;
+    }
+
+    .node-shape {
+      fill: #fff;
+      stroke: #333;
+      stroke-width: 1.5;
+    }
+
+    .node-text {
+      font-size: 13px;
+      fill: #222;
+      text-anchor: middle;
+      dominant-baseline: middle;
+      pointer-events: none;
+    }
+
+    .node.textbox {
+      background: transparent;
+      border: none;
+      display: flex;
+      align-items: center;
+    }
+
+    .node.textbox.selected {
+      background: rgba(74, 134, 232, 0.08);
+      outline: 1px dashed #4a86e8;
+      border-radius: 4px;
+    }
+
+    .textbox-inner {
+      width: 100%;
+      padding: 0 6px;
+      font-size: 13px;
+      color: #222;
+      line-height: 1.25;
+      word-break: break-word;
+    }
+
+    .textbox-text {
+      fill: #222;
+    }
+
+    .node.formula {
+      background: transparent;
+      border: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .node.formula.selected {
+      background: rgba(74, 134, 232, 0.08);
+      outline: 1px dashed #4a86e8;
+      border-radius: 6px;
+    }
+
+    .formula-content {
+      max-width: 100%;
+      overflow: visible;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .formula-content .katex {
+      font-size: 1em;
+    }
+
+    .mt {
+      border-collapse: collapse;
+    }
+
+    .mt th,
+    .mt td {
+      padding: 3px 10px;
+      text-align: center;
+    }
+
+    .mt-col,
+    .mt-row {
+      font-weight: normal;
+      font-size: 0.75em;
+      color: #667085;
+      white-space: nowrap;
+    }
+
+    .mt-dl,
+    .mt-dr {
+      width: 14px;
+      padding: 0;
+      vertical-align: middle;
+    }
+
+    .mt-dl .delim,
+    .mt-dr .delim {
+      font-size: 1.35em;
+      line-height: 1;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transform-origin: center;
+    }
+
+    .mt-corner { width: 12px; }
+
+    .node-editor {
+      position: absolute;
+      z-index: 10;
+      pointer-events: auto;
+      border: 1.5px solid #4a86e8;
+      border-radius: 4px;
+      background: #fff;
+      font: 13px system-ui, "Microsoft YaHei", sans-serif;
+      text-align: center;
+      color: #222;
+      padding: 4px;
+      resize: none;
+      outline: none;
+      line-height: 1.3;
+    }
+
+    .node-editor.editor-formula {
+      text-align: left;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    .formula-preview {
+      position: absolute;
+      z-index: 10;
+      pointer-events: auto;
+      background: #fff;
+      border: 1px solid #b9d0f0;
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 8px 10px;
+      min-height: 56px;
+      font-size: 15px;
+    }
+
+    .formula-preview .katex { font-size: 1.05em; }
+
+    .formula-preview.preview-empty {
+      color: #9aa7bd;
+      font-size: 12px;
+      font-family: system-ui, "Microsoft YaHei", sans-serif;
+    }
+
+    .formula-bar {
+      position: absolute;
+      z-index: 11;
+      pointer-events: auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      max-width: 460px;
+      background: #f4f7fc;
+      border: 1px solid #d6e2f5;
+      border-radius: 4px;
+      padding: 5px;
+    }
+
+    .formula-bar button {
+      border: 1px solid #b9d0f0;
+      background: #fff;
+      border-radius: 4px;
+      font-size: 13px;
+      padding: 5px 9px;
+      cursor: pointer;
+      color: #2b4a7a;
+      white-space: nowrap;
+    }
+
+    .formula-bar button:hover {
+      background: #e8f1ff;
+    }
+
+    .matrix-panel {
+      position: absolute;
+      z-index: 11;
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      background: #f4f7fc;
+      border: 1px solid #d6e2f5;
+      border-radius: 4px;
+      padding: 6px 9px;
+      font-size: 13px;
+      color: #2b4a7a;
+    }
+
+    .matrix-panel label { white-space: nowrap; }
+
+    .matrix-panel input[type="number"] {
+      width: 52px;
+      border: 1px solid #b9d0f0;
+      border-radius: 4px;
+      padding: 3px 5px;
+      font-size: 13px;
+    }
+
+    .matrix-panel input[type="text"] {
+      width: 110px;
+      border: 1px solid #b9d0f0;
+      border-radius: 4px;
+      padding: 3px 5px;
+      font-size: 13px;
+    }
+
+    .matrix-panel select {
+      border: 1px solid #b9d0f0;
+      border-radius: 4px;
+      padding: 3px 5px;
+      font-size: 13px;
+      background: #fff;
+    }
+
+    .matrix-panel button {
+      border: 1px solid #4a86e8;
+      background: #4a86e8;
+      color: #fff;
+      border-radius: 4px;
+      font-size: 13px;
+      padding: 5px 10px;
+      cursor: pointer;
+    }
+
+    .matrix-panel button:hover { background: #3a76d8; }
+
+    /* 连接热点 */
+    .port {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      background: #fff;
+      border: 1.5px solid #4a86e8;
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+      display: none;
+      cursor: crosshair;
+    }
+
+    .node.selected .port,
+    .node:hover .port {
+      display: block;
+    }
+
+    /* 缩放手柄 */
+    .resize-handle {
+      position: absolute;
+      right: -2px;
+      bottom: -2px;
+      width: 12px;
+      height: 12px;
+      background: #4a86e8;
+      border: 1.5px solid #fff;
+      border-radius: 3px;
+      cursor: nwse-resize;
+      display: none;
+      z-index: 5;
+    }
+
+    .node.selected .resize-handle,
+    .node:hover .resize-handle {
+      display: block;
+    }
+
+    /* 字号缩放手柄（文本框） */
+    .font-handle {
+      position: absolute;
+      left: -2px;
+      top: -2px;
+      width: 12px;
+      height: 12px;
+      background: #7a5af0;
+      border: 1.5px solid #fff;
+      border-radius: 3px;
+      cursor: ns-resize;
+      display: none;
+      z-index: 5;
+    }
+
+    .node.selected .font-handle,
+    .node:hover .font-handle {
+      display: block;
+    }
+
+    /* 框选矩形 */
+    .rubber-band {
+      position: absolute;
+      border: 1px solid #4a86e8;
+      background: rgba(74, 134, 232, 0.12);
+      z-index: 4;
+      pointer-events: none;
+    }
+
+    .resize-handle.edit-resize {
+      display: block;
+      pointer-events: auto;
+      right: 4px;
+      bottom: 4px;
+      z-index: 12;
+    }
+
+    /* 连线选中 */
+    .edge.selected {
+      stroke: #4a86e8;
+      stroke-width: 2.4;
+    }
+
+    .readonly .node {
+      cursor: default;
+    }
+
+    .readonly .port {
+      display: none !important;
+    }
+
+    .readonly .toolbar button,
+    .readonly .item,
+    .readonly .seg-btn {
+      pointer-events: none;
+      opacity: 0.5;
+    }
+
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- 左侧符号面板 -->
+    <aside class="sidebar">
+      <h3>符号库</h3>
+      <div class="item" draggable="true" data-shape="start">开始/结束</div>
+      <div class="item" draggable="true" data-shape="process">方框</div>
+      <div class="item" draggable="true" data-shape="judge">判断框</div>
+      <div class="item" draggable="true" data-shape="circle">圆</div>
+      <div class="item" draggable="true" data-shape="textbox">文本框</div>
+      <div class="item" draggable="true" data-shape="formula">公式</div>
+
+      <hr>
+      <div class="toolbar">
+        <button id="btnUndo" type="button">撤销</button>
+        <button id="btnRedo" type="button">重做</button>
+        <button id="btnEdit" type="button">编辑文字</button>
+        <button id="btnClear" type="button">清空画布</button>
+      </div>
+
+      <div class="symbol-group">连线样式（选中连线后）</div>
+      <div class="seg">
+        <button type="button" class="seg-btn" data-arrow="none">无箭头</button>
+        <button type="button" class="seg-btn" data-arrow="single">单箭头</button>
+        <button type="button" class="seg-btn" data-arrow="double">双箭头</button>
+      </div>
+      <div class="seg">
+        <button type="button" class="seg-btn" data-dash="solid">实线</button>
+        <button type="button" class="seg-btn" data-dash="dash">虚线</button>
+      </div>
+      <div class="seg">
+        <button type="button" class="seg-btn" data-path="ortho">折线</button>
+        <button type="button" class="seg-btn" data-path="line">直线</button>
+      </div>
+
+      <label class="grid-toggle"><input type="checkbox" id="chkGrid" checked> 显示网格</label>
+
+      <p class="tip">拖拽或点击符号添加；热点连线；选中后双击 / 按 Enter / 点“编辑文字”改字；方向键微调；Ctrl+C/V 复制；Delete 删除。</p>
+    </aside>
+
+    <!-- 画布区域 -->
+    <main class="canvas-wrap">
+      <div id="canvas" class="canvas">
+        <svg id="edge-layer" class="edge-layer"></svg>
+        <div id="node-layer" class="node-layer"></div>
+      </div>
+    </main>
+  </div>
+
+  <script src="katex/katex.min.js"></script>
+  <script>
+  /* ============================================================
+   * 算法绘图原型（考试内嵌）
+   * 纯原生 HTML/CSS/JS，离线可用，无外部依赖
+   * 对外接口：window.drawProto.getData() / setData(json) / setReadonly(bool)
+   * ============================================================ */
+  (function () {
+    'use strict';
+
+    const canvas = document.getElementById('canvas');
+    const nodeLayer = document.getElementById('node-layer');
+    const edgeLayer = document.getElementById('edge-layer');
+
+    // 符号定义
+    const SYMBOLS = {
+      start:    { w: 110, h: 44, shape: 'roundRect', text: '开始' },
+      process:  { w: 110, h: 44, shape: 'rect',      text: '处理' },
+      judge:    { w: 96,  h: 64, shape: 'diamond',  text: '判断' },
+      circle:   { w: 46,  h: 46, shape: 'circle',  text: 'A' },
+      textbox:  { w: 140, h: 24, shape: 'text',     text: '文本' },
+      formula:  { w: 160, h: 40, shape: 'formula',  text: 'x_{n+1}=x_n+d' }
+    };
+
+    const GRID = 24;
+
+    // 画布数据
+    let nodes = [];
+    let edges = [];
+    let selected = null; // 连线单选 { kind: 'edge', id }
+    let selectedNodeIds = new Set(); // 节点多选
+    let clipboard = null;
+    let readonly = false;
+
+    // 历史栈（撤销/重做）
+    let history = [];
+    let historyIndex = -1;
+
+    let idSeq = 1;
+    function nextId(prefix) {
+      return prefix + '_' + (idSeq++);
+    }
+
+    /* ---------------- 序列化 / 历史 ---------------- */
+
+    function serialize() {
+      return JSON.stringify({ nodes: nodes.map(n => ({ ...n })), edges: edges.map(e => ({ ...e })) });
+    }
+
+    function pushHistory() {
+      const snap = serialize();
+      history = history.slice(0, historyIndex + 1);
+      history.push(snap);
+      historyIndex = history.length - 1;
+    }
+
+    function restore(snap) {
+      const data = JSON.parse(snap);
+      nodes = data.nodes || [];
+      edges = data.edges || [];
+      selected = null;
+      selectedNodeIds.clear();
+      render();
+    }
+
+    function undo() {
+      if (readonly || historyIndex <= 0) return;
+      historyIndex--;
+      restore(history[historyIndex]);
+    }
+
+    function redo() {
+      if (readonly || historyIndex >= history.length - 1) return;
+      historyIndex++;
+      restore(history[historyIndex]);
+    }
+
+    /* ---------------- 坐标工具 ---------------- */
+
+    function canvasPoint(e) {
+      const rect = canvas.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    }
+
+    function portPoint(node, port) {
+      const { x, y, w, h } = node;
+      // 兼容旧的单边中点命名
+      const alias = { top: 'top-m', right: 'right-m', bottom: 'bottom-m', left: 'left-m' };
+      port = alias[port] || port;
+      const qx = w * 0.25, mx = w / 2, qx2 = w * 0.75;
+      const qy = h * 0.25, my = h / 2, qy2 = h * 0.75;
+      switch (port) {
+        case 'top-l':    return { x: x + qx,  y };
+        case 'top-m':    return { x: x + mx,  y };
+        case 'top-r':    return { x: x + qx2, y };
+        case 'right-t':  return { x: x + w,   y: y + qy };
+        case 'right-m':  return { x: x + w,   y: y + my };
+        case 'right-b':  return { x: x + w,   y: y + qy2 };
+        case 'bottom-l': return { x: x + qx,  y: y + h };
+        case 'bottom-m': return { x: x + mx,  y: y + h };
+        case 'bottom-r': return { x: x + qx2, y: y + h };
+        case 'left-t':   return { x,          y: y + qy };
+        case 'left-m':   return { x,          y: y + my };
+        case 'left-b':   return { x,          y: y + qy2 };
+        default:         return { x: x + mx,  y: y + my };
+      }
+    }
+
+    function hitNode(point) {
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const n = nodes[i];
+        if (point.x >= n.x && point.x <= n.x + n.w &&
+            point.y >= n.y && point.y <= n.y + n.h) return n;
+      }
+      return null;
+    }
+
+    function portByPoint(node, point) {
+      const { x, y, w, h } = node;
+      const cx = x + w / 2, cy = y + h / 2;
+      const dx = point.x - cx, dy = point.y - cy;
+      const col = point.x < x + w * 0.35 ? 'l' : point.x > x + w * 0.65 ? 'r' : 'm';
+      const row = point.y < y + h * 0.35 ? 't' : point.y > y + h * 0.65 ? 'b' : 'm';
+      if (Math.abs(dy) > Math.abs(dx)) return dy < 0 ? 'top-' + col : 'bottom-' + col;
+      return dx < 0 ? 'left-' + row : 'right-' + row;
+    }
+
+    // 正交折线路径：按出边端口方向先走水平或垂直
+
+    function orthoPath(a, b, sp) {
+      if (sp && (sp.startsWith('top') || sp.startsWith('bottom'))) {
+        const midY = (a.y + b.y) / 2;
+        return `M ${a.x} ${a.y} L ${a.x} ${midY} L ${b.x} ${midY} L ${b.x} ${b.y}`;
+      }
+      const midX = (a.x + b.x) / 2;
+      return `M ${a.x} ${a.y} L ${midX} ${a.y} L ${midX} ${b.y} L ${b.x} ${b.y}`;
+    }
+
+    /* ---------------- 节点渲染 ---------------- */
+
+    function shapeSvg(node) {
+      const { w, h, shape, text } = node;
+      const textStr = String(text == null ? '' : text);
+      if (shape === 'text') {
+        const safe = escapeHtml(textStr).replace(/\n/g, '<br>');
+        const fs = node.fontSize || 13;
+        return `<div class="textbox-inner" style="font-size:${fs}px">${safe}</div>`;
+      }
+      let inner = '';
+      if (shape === 'roundRect') {
+        inner = `<rect class="node-shape" x="1" y="1" width="${w - 2}" height="${h - 2}" rx="${(h - 2) / 2}"></rect>`;
+      } else if (shape === 'rect') {
+        inner = `<rect class="node-shape" x="1" y="1" width="${w - 2}" height="${h - 2}"></rect>`;
+      } else if (shape === 'diamond') {
+        const pts = `${w / 2},1 ${w - 1},${h / 2} ${w / 2},${h - 1} 1,${h / 2}`;
+        inner = `<polygon class="node-shape" points="${pts}"></polygon>`;
+      } else if (shape === 'circle') {
+        inner = `<circle class="node-shape" cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2 - 1}"></circle>`;
+      }
+      const lines = String(text == null ? '' : text).split('\n');
+      const lineH = 15;
+      const startY = h / 2 - ((lines.length - 1) * lineH) / 2;
+      const isText = shape === 'text';
+      const tx = isText ? 6 : w / 2;
+      const anchor = isText ? 'start' : 'middle';
+      const tspans = lines.map((ln, i) =>
+        `<tspan x="${tx}" dy="${i === 0 ? 0 : lineH}">${escapeHtml(ln)}</tspan>`
+      ).join('');
+      return `<svg width="${w}" height="${h}" class="node-svg">${inner}
+        <text class="node-text${isText ? ' textbox-text' : ''}" x="${tx}" y="${startY}" text-anchor="${anchor}">${tspans}</text></svg>`;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    function portsHtml() {
+      const ports = [
+        ['top-l',    'top:0;left:25%'], ['top-m',    'top:0;left:50%'], ['top-r',    'top:0;left:75%'],
+        ['right-t',  'top:25%;left:100%'], ['right-m', 'top:50%;left:100%'], ['right-b', 'top:75%;left:100%'],
+        ['bottom-l', 'top:100%;left:25%'], ['bottom-m', 'top:100%;left:50%'], ['bottom-r', 'top:100%;left:75%'],
+        ['left-t',   'top:25%;left:0'], ['left-m',   'top:50%;left:0'], ['left-b',   'top:75%;left:0']
+      ];
+      return ports.map(([p, pos]) =>
+        `<div class="port" data-port="${p}" style="${pos}"></div>`
+      ).join('');
+    }
+
+    function parseMatrix(tex) {
+      const m = tex.match(/\\begin\{([a-zA-Z]+matrix)\}([\s\S]*?)\\end\{\1\}/);
+      if (!m) return null;
+      const env = m[1];
+      const lines = m[2].split(/\\\\/).map(s => s.trim()).filter(Boolean);
+      const cells = lines.map(line => line.split('&').map(c => c.trim()));
+      if (!cells.length || !cells[0].length) return null;
+      return { env, cells, r: cells.length, c: cells[0].length };
+    }
+
+    const MATRIX_DELIMS = {
+      bmatrix: ['[', ']'],
+      pmatrix: ['(', ')'],
+      Bmatrix: ['{', '}'],
+      vmatrix: ['|', '|']
+    };
+
+    function renderTaggedMatrix(box, parsed, labels) {
+      const { cells, r, c, env } = parsed;
+      const rowLabs = (labels && labels.rows) || [];
+      const colLabs = (labels && labels.cols) || [];
+      const table = document.createElement('table');
+      table.className = 'mt mt-' + env;
+      const [dlTex, drTex] = MATRIX_DELIMS[env] || MATRIX_DELIMS.bmatrix;
+
+      const stretch = Math.max(1, r * 0.85);
+      const renderDelim = (tex) => {
+        const span = document.createElement('span');
+        span.className = 'delim';
+        span.textContent = tex;
+        if (stretch > 1) span.style.transform = 'scaleY(' + stretch + ')';
+        return span;
+      };
+
+      const head = table.createTHead().insertRow();
+      const corner = document.createElement('th');
+      corner.className = 'mt-corner';
+      head.appendChild(corner);
+      const dlHead = document.createElement('th');
+      dlHead.className = 'mt-dl';
+      head.appendChild(dlHead);
+      for (let j = 0; j < c; j++) {
+        const th = document.createElement('th');
+        th.className = 'mt-col';
+        th.textContent = colLabs[j] || String(j + 1);
+        head.appendChild(th);
+      }
+      const drHead = document.createElement('th');
+      drHead.className = 'mt-dr';
+      head.appendChild(drHead);
+
+      const body = table.createTBody();
+      for (let i = 0; i < r; i++) {
+        const tr = body.insertRow();
+        const rh = document.createElement('th');
+        rh.className = 'mt-row';
+        rh.textContent = rowLabs[i] || String(i + 1);
+        tr.appendChild(rh);
+
+        if (i === 0) {
+          const dl = document.createElement('td');
+          dl.className = 'mt-dl';
+          dl.rowSpan = r;
+          dl.appendChild(renderDelim(dlTex));
+          tr.appendChild(dl);
+        }
+
+        for (let j = 0; j < c; j++) {
+          const td = tr.insertCell();
+          const code = cells[i][j] || '';
+          try {
+            katex.render(code, td, { displayMode: false, throwOnError: false, strict: false, trust: true });
+          } catch (err) {
+            td.textContent = code;
+          }
+        }
+
+        if (i === 0) {
+          const dr = document.createElement('td');
+          dr.className = 'mt-dr';
+          dr.rowSpan = r;
+          dr.appendChild(renderDelim(drTex));
+          tr.appendChild(dr);
+        }
+      }
+      box.appendChild(table);
+    }
+
+    function renderFormulaBox(box, tex, sc, labels) {
+      box.style.fontSize = (15 * sc) + 'px';
+      const parsed = parseMatrix(tex);
+      if (parsed) {
+        renderTaggedMatrix(box, parsed, labels);
+        return;
+      }
+      try {
+        katex.render(tex, box, { displayMode: true, throwOnError: false, strict: false, trust: true });
+      } catch (err) {
+        box.textContent = tex;
+      }
+    }
+
+    function renderFormulaNode(node) {
+      const box = document.createElement('div');
+      box.className = 'formula-content';
+      const tex = String(node.text == null ? '' : node.text);
+      const sc = node.scale || 1;
+      renderFormulaBox(box, tex, sc, { rows: node.rowLabels, cols: node.colLabels });
+      return box;
+    }
+
+    function renderNodes() {
+      nodeLayer.innerHTML = '';
+      nodes.forEach(n => {
+        const div = document.createElement('div');
+        const isText = n.shape === 'text';
+        const isFormula = n.shape === 'formula';
+        div.className = 'node' + (isText ? ' textbox' : '') + (isFormula ? ' formula' : '') + (selectedNodeIds.has(n.id) ? ' selected' : '');
+        div.dataset.id = n.id;
+        div.dataset.type = n.type;
+        div.style.transform = `translate(${n.x}px, ${n.y}px)`;
+        div.style.width = n.w + 'px';
+        div.style.height = n.h + 'px';
+        if (isFormula) {
+          div.appendChild(renderFormulaNode(n));
+          div.insertAdjacentHTML('beforeend', '<div class="resize-handle"></div>');
+        } else {
+          div.innerHTML = shapeSvg(n) + (isText ? '<div class="font-handle"></div><div class="resize-handle"></div>' : portsHtml() + '<div class="resize-handle"></div>');
+        }
+        nodeLayer.appendChild(div);
+        if (isFormula) {
+          const kEl = div.querySelector('.mt') || div.querySelector('.katex') || div;
+          const r = kEl.getBoundingClientRect();
+          const padX = 16, padY = 12;
+          const tw = Math.max(80, Math.ceil(r.width + padX));
+          const th = Math.max(32, Math.ceil(r.height + padY));
+          n.w = tw;
+          n.h = th;
+          div.style.width = tw + 'px';
+          div.style.height = th + 'px';
+        }
+      });
+    }
+
+    /* ---------------- 连线渲染 ---------------- */
+
+    function ensureMarker() {
+      if (edgeLayer.querySelector('marker')) return;
+      const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+      defs.innerHTML = `<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#333"></path></marker>`;
+      edgeLayer.appendChild(defs);
+    }
+
+    function normalizeEdges(list) {
+      return (list || []).map(e => ({ arrow: 'single', dash: 'solid', path: 'ortho', ...e }));
+    }
+
+    function renderEdges() {
+      ensureMarker();
+      edgeLayer.querySelectorAll('path.edge, circle.edge-handle').forEach(p => p.remove());
+      edges.forEach(e => {
+        const s = nodes.find(n => n.id === e.source);
+        const t = nodes.find(n => n.id === e.target);
+        if (!s || !t) return;
+        const a = portPoint(s, e.sourcePort || 'right');
+        const b = portPoint(t, e.targetPort || 'left');
+        const sp = e.sourcePort || 'right';
+        const arrow = e.arrow || 'single';
+        const dash = e.dash || 'solid';
+        const style = e.path || 'ortho';
+        const d = style === 'line'
+          ? `M ${a.x} ${a.y} L ${b.x} ${b.y}`
+          : orthoPath(a, b, sp);
+        const isSel = selected && selected.kind === 'edge' && selected.id === e.id;
+
+        // 透明加粗命中层：放大可点区域，避免细线难以选中
+        const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        hit.setAttribute('class', 'edge edge-hit');
+        hit.setAttribute('d', d);
+        hit.setAttribute('fill', 'none');
+        hit.setAttribute('stroke', 'transparent');
+        hit.setAttribute('stroke-width', '14');
+        hit.dataset.id = e.id;
+        edgeLayer.appendChild(hit);
+
+        // 可见连线层
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('class', 'edge' + (isSel ? ' selected' : ''));
+        path.setAttribute('d', d);
+        path.setAttribute('stroke', '#333');
+        path.setAttribute('stroke-width', '1.6');
+        path.setAttribute('fill', 'none');
+        if (dash === 'dash') path.setAttribute('stroke-dasharray', '6,4');
+        if (arrow === 'single') {
+          path.setAttribute('marker-end', 'url(#arrow)');
+        } else if (arrow === 'double') {
+          path.setAttribute('marker-start', 'url(#arrow)');
+          path.setAttribute('marker-end', 'url(#arrow)');
+        }
+        path.dataset.id = e.id;
+        edgeLayer.appendChild(path);
+
+        // 选中连线：两端点显示可拖拽手柄，用于随时重连到其他热点/节点
+        if (isSel) {
+          [['source', a], ['target', b]].forEach(([end, pt]) => {
+            const h = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            h.setAttribute('class', 'edge-handle');
+            h.setAttribute('cx', pt.x);
+            h.setAttribute('cy', pt.y);
+            h.setAttribute('r', 6);
+            h.dataset.edge = e.id;
+            h.dataset.end = end;
+            edgeLayer.appendChild(h);
+          });
+        }
+      });
+    }
+
+    function render() {
+      renderNodes();
+      renderEdges();
+      refreshSegActive();
+    }
+
+    /* ---------------- 创建节点 ---------------- */
+
+    function addNode(shape, x, y) {
+      const def = SYMBOLS[shape];
+      if (!def) return;
+      const node = {
+        id: nextId('node'),
+        type: shape,
+        shape: def.shape,
+        x: Math.max(0, x - def.w / 2),
+        y: Math.max(0, y - def.h / 2),
+        w: def.w,
+        h: def.h,
+        text: def.text,
+        scale: def.shape === 'formula' ? 1 : undefined
+      };
+      nodes.push(node);
+      selectedNodeIds = new Set([node.id]);
+      selected = null;
+      render();
+      pushHistory();
+    }
+
+    /* ---------------- 交互：拖拽放置 ---------------- */
+
+    document.querySelectorAll('.item').forEach(item => {
+      item.addEventListener('dragstart', e => {
+        e.dataTransfer.setData('shape', item.dataset.shape);
+      });
+      // 兜底：点击符号也添加到画布中心附近，按行列阶梯错开
+      item.addEventListener('click', () => {
+        if (readonly) return;
+        const shape = item.dataset.shape;
+        const cx = canvas.clientWidth / 2;
+        const cy = canvas.clientHeight / 2;
+        const i = nodes.length;
+        const col = i % 4, row = Math.floor(i / 4);
+        addNode(shape, cx + col * GRID, cy + row * GRID);
+      });
+    });
+
+    canvas.addEventListener('dragover', e => e.preventDefault());
+
+    canvas.addEventListener('drop', e => {
+      e.preventDefault();
+      if (readonly) return;
+      const shape = e.dataTransfer.getData('shape');
+      if (!shape) return;
+      const p = canvasPoint(e);
+      addNode(shape, p.x, p.y);
+    });
+
+    /* ---------------- 交互：移动 / 连线 ---------------- */
+
+    let drag = null;
+
+    // 仅局部更新选中样式，避免全量重建 DOM 打断双击
+    function updateSelectionDom() {
+      nodeLayer.querySelectorAll('.node').forEach(el => {
+        el.classList.toggle('selected', selectedNodeIds.has(el.dataset.id));
+      });
+      edgeLayer.querySelectorAll('path.edge').forEach(p => {
+        p.classList.toggle('selected', !!(selected && selected.kind === 'edge' && p.dataset.id === selected.id));
+      });
+    }
+
+    canvas.addEventListener('mousedown', e => {
+      if (readonly) return;
+
+      const portEl = e.target.closest('.port');
+      const nodeEl = e.target.closest('.node');
+      const edgeEl = e.target.closest('.edge');
+      const relinkHandle = e.target.closest('.edge-handle');
+      const handleEl = e.target.closest('.resize-handle');
+      const fontHandle = e.target.closest('.font-handle');
+      const p = canvasPoint(e);
+      const mod = e.ctrlKey || e.metaKey || e.shiftKey;
+
+      if (relinkHandle) {
+        drag = { mode: 'relink', edge: relinkHandle.dataset.edge, end: relinkHandle.dataset.end, temp: null };
+        e.preventDefault();
+        return;
+      }
+
+      if (edgeEl) {
+        selected = { kind: 'edge', id: edgeEl.dataset.id };
+        selectedNodeIds.clear();
+        updateSelectionDom();
+        renderEdges();
+        return;
+      }
+
+      if (fontHandle && nodeEl) {
+        const node = nodes.find(n => n.id === nodeEl.dataset.id);
+        if (!node) return;
+        selectedNodeIds = new Set([node.id]);
+        drag = { mode: 'font', node, startFont: node.fontSize || 13, startX: p.x, startY: p.y, moved: false };
+        selected = null;
+        updateSelectionDom();
+        e.preventDefault();
+        return;
+      }
+
+      if (handleEl && nodeEl) {
+        const node = nodes.find(n => n.id === nodeEl.dataset.id);
+        if (!node) return;
+        selectedNodeIds = new Set([node.id]);
+        drag = { mode: 'resize', node, startW: node.w, startH: node.h, startScale: node.scale || 1, startX: p.x, startY: p.y, moved: false };
+        selected = null;
+        updateSelectionDom();
+        e.preventDefault();
+        return;
+      }
+
+      if (portEl && nodeEl) {
+        const nodeId = nodeEl.dataset.id;
+        drag = { mode: 'link', source: nodeId, sourcePort: portEl.dataset.port, temp: null };
+        e.preventDefault();
+        return;
+      }
+
+      if (nodeEl) {
+        const node = nodes.find(n => n.id === nodeEl.dataset.id);
+        if (!node) return;
+        if (mod) {
+          if (selectedNodeIds.has(node.id)) selectedNodeIds.delete(node.id);
+          else selectedNodeIds.add(node.id);
+        } else if (!selectedNodeIds.has(node.id)) {
+          selectedNodeIds = new Set([node.id]);
+        }
+        const items = nodes.filter(n => selectedNodeIds.has(n.id)).map(n => ({ node: n, ox: n.x, oy: n.y }));
+        drag = { mode: 'move', node, items, offsetX: p.x - node.x, offsetY: p.y - node.y, startX: node.x, startY: node.y, moved: false };
+        selected = null;
+        updateSelectionDom();
+        e.preventDefault();
+        return;
+      }
+
+      // 空白处按下：开始框选
+      selected = null;
+      drag = { mode: 'rubber', startX: p.x, startY: p.y, curX: p.x, curY: p.y, additive: mod, rect: null };
+      updateSelectionDom();
+    });
+
+    window.addEventListener('mousemove', e => {
+      if (!drag) return;
+      const p = canvasPoint(e);
+
+      if (drag.mode === 'move') {
+        let nx = Math.round((p.x - drag.offsetX) / GRID) * GRID;
+        let ny = Math.round((p.y - drag.offsetY) / GRID) * GRID;
+        nx = Math.max(0, nx);
+        ny = Math.max(0, ny);
+        const dx = nx - drag.startX;
+        const dy = ny - drag.startY;
+        drag.items.forEach(it => {
+          it.node.x = Math.max(0, it.ox + dx);
+          it.node.y = Math.max(0, it.oy + dy);
+        });
+        drag.moved = true;
+        drag.items.forEach(it => {
+          const el = nodeLayer.querySelector(`.node[data-id="${it.node.id}"]`);
+          if (el) el.style.transform = `translate(${it.node.x}px, ${it.node.y}px)`;
+        });
+        renderEdges();
+      } else if (drag.mode === 'rubber') {
+        drag.curX = p.x;
+        drag.curY = p.y;
+        if (!drag.rect) {
+          drag.rect = document.createElement('div');
+          drag.rect.className = 'rubber-band';
+          nodeLayer.appendChild(drag.rect);
+        }
+        const rx = Math.min(drag.startX, drag.curX);
+        const ry = Math.min(drag.startY, drag.curY);
+        const rw = Math.abs(drag.curX - drag.startX);
+        const rh = Math.abs(drag.curY - drag.startY);
+        Object.assign(drag.rect.style, { left: rx + 'px', top: ry + 'px', width: rw + 'px', height: rh + 'px' });
+      } else if (drag.mode === 'font') {
+        let fs = drag.startFont * (1 + (p.y - drag.startY) / 120);
+        fs = Math.min(32, Math.max(10, fs));
+        drag.node.fontSize = Math.round(fs * 10) / 10;
+        drag.moved = true;
+        render();
+      } else if (drag.mode === 'resize') {
+        if (drag.node.shape === 'formula') {
+          let sc = (drag.startScale || 1) * (1 + (p.x - drag.startX) / 160);
+          sc = Math.min(3, Math.max(0.4, sc));
+          drag.node.scale = sc;
+          drag.moved = true;
+          render();
+        } else {
+          const minW = 50, minH = 30;
+          drag.node.w = Math.max(minW, Math.round(drag.startW + (p.x - drag.startX)));
+          drag.node.h = Math.max(minH, Math.round(drag.startH + (p.y - drag.startY)));
+          drag.moved = true;
+          render();
+        }
+      } else if (drag.mode === 'link') {
+        if (!drag.temp) {
+          drag.temp = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          drag.temp.setAttribute('stroke', '#4a86e8');
+          drag.temp.setAttribute('stroke-width', '1.6');
+          drag.temp.setAttribute('stroke-dasharray', '5,4');
+          drag.temp.setAttribute('fill', 'none');
+          edgeLayer.appendChild(drag.temp);
+        }
+        const s = nodes.find(n => n.id === drag.source);
+        const a = portPoint(s, drag.sourcePort);
+        drag.temp.setAttribute('d', `M ${a.x} ${a.y} L ${p.x} ${p.y}`);
+      } else if (drag.mode === 'relink') {
+        if (!drag.temp) {
+          drag.temp = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          drag.temp.setAttribute('stroke', '#4a86e8');
+          drag.temp.setAttribute('stroke-width', '1.6');
+          drag.temp.setAttribute('stroke-dasharray', '5,4');
+          drag.temp.setAttribute('fill', 'none');
+          edgeLayer.appendChild(drag.temp);
+        }
+        const ed = edges.find(x => x.id === drag.edge);
+        if (ed) {
+          const fixedEnd = drag.end === 'source' ? 'target' : 'source';
+          const fixedNode = nodes.find(n => n.id === ed[fixedEnd]);
+          const fixedPt = fixedNode ? portPoint(fixedNode, ed[fixedEnd + 'Port']) : { x: p.x, y: p.y };
+          drag.temp.setAttribute('d', `M ${fixedPt.x} ${fixedPt.y} L ${p.x} ${p.y}`);
+        }
+      }
+    });
+
+    window.addEventListener('mouseup', e => {
+      if (!drag) return;
+
+      if (drag.mode === 'link') {
+        const p = canvasPoint(e);
+        const target = hitNode(p);
+        if (target && target.id !== drag.source) {
+          const exists = edges.some(ed => ed.source === drag.source && ed.target === target.id);
+          if (!exists) {
+            edges.push({
+              id: nextId('edge'),
+              source: drag.source,
+              sourcePort: drag.sourcePort,
+              target: target.id,
+              targetPort: portByPoint(target, p),
+              arrow: 'single',
+              dash: 'solid',
+              path: 'ortho'
+            });
+            pushHistory();
+          }
+        }
+        if (drag.temp) drag.temp.remove();
+      } else if (drag.mode === 'relink') {
+        const p = canvasPoint(e);
+        const ed = edges.find(x => x.id === drag.edge);
+        const target = hitNode(p);
+        if (ed && target) {
+          const fixedEnd = drag.end === 'source' ? 'target' : 'source';
+          const fixedNodeId = ed[fixedEnd];
+          if (target.id !== fixedNodeId) {
+            const newSource = drag.end === 'source' ? target.id : ed.source;
+            const newTarget = drag.end === 'target' ? target.id : ed.target;
+            const dup = edges.some(x => x.id !== ed.id && x.source === newSource && x.target === newTarget);
+            if (!dup) {
+              if (drag.end === 'source') {
+                ed.source = target.id;
+                ed.sourcePort = portByPoint(target, p);
+              } else {
+                ed.target = target.id;
+                ed.targetPort = portByPoint(target, p);
+              }
+              pushHistory();
+            }
+          }
+        }
+        if (drag.temp) drag.temp.remove();
+        renderEdges();
+      } else if (drag.mode === 'rubber') {
+        if (drag.rect) drag.rect.remove();
+        const movedFar = Math.abs(drag.curX - drag.startX) >= 4 || Math.abs(drag.curY - drag.startY) >= 4;
+        if (movedFar) {
+          const rx = Math.min(drag.startX, drag.curX);
+          const ry = Math.min(drag.startY, drag.curY);
+          const rw = Math.abs(drag.curX - drag.startX);
+          const rh = Math.abs(drag.curY - drag.startY);
+          const hit = nodes.filter(n => n.x < rx + rw && n.x + n.w > rx && n.y < ry + rh && n.y + n.h > ry);
+          if (drag.additive) hit.forEach(n => selectedNodeIds.add(n.id));
+          else selectedNodeIds = new Set(hit.map(n => n.id));
+        } else {
+          selectedNodeIds.clear();
+        }
+      } else if (drag.mode === 'move' && drag.moved) {
+        pushHistory();
+      } else if (drag.mode === 'resize' && drag.moved) {
+        pushHistory();
+      } else if (drag.mode === 'font' && drag.moved) {
+        pushHistory();
+      }
+
+      drag = null;
+      render();
+    });
+
+    /* ---------------- 文字编辑（内联输入框，不依赖 prompt） ---------------- */
+
+    let editor = null;
+
+    function commitEdit() {
+      if (!editor) return;
+      const { node, ta, bar, preview, panel, eh, initScale, origRow, origCol } = editor;
+      const val = ta.value;
+      editor = null;
+      ta.remove();
+      if (bar) bar.remove();
+      if (preview) preview.remove();
+      if (panel) panel.remove();
+      if (eh) eh.remove();
+      const scaleChanged = Math.abs((node.scale || 1) - initScale) > 1e-6;
+      const labChanged = JSON.stringify(node.rowLabels || []) !== origRow || JSON.stringify(node.colLabels || []) !== origCol;
+      if (val !== node.text || scaleChanged || labChanged) {
+        node.text = val;
+        render();
+        pushHistory();
+      }
+    }
+
+    function cancelEdit() {
+      if (!editor) return;
+      const { ta, bar, preview, panel, eh } = editor;
+      editor = null;
+      ta.remove();
+      if (bar) bar.remove();
+      if (preview) preview.remove();
+      if (panel) panel.remove();
+      if (eh) eh.remove();
+    }
+
+    const FORMULA_TOOLS = [
+      { label: '下标', tex: '_{ }' },
+      { label: '上标', tex: '^{ }' },
+      { label: '分式', tex: '\\frac{}{}' },
+      { label: '根号', tex: '\\sqrt{}' },
+      { label: '求和', tex: '\\sum_{}^{}' },
+      { label: '极限', tex: '\\lim_{x \\to }' },
+      { label: '向量', tex: '\\vec{a}' },
+      { label: '省略号', tex: '\\cdots' },
+      { label: 'α', tex: '\\alpha' },
+      { label: 'β', tex: '\\beta' },
+      { label: 'θ', tex: '\\theta' },
+      { label: 'λ', tex: '\\lambda' },
+      { label: 'π', tex: '\\pi' },
+      { label: 'Σ', tex: '\\Sigma' },
+      { label: '∞', tex: '\\infty' },
+      { label: '→', tex: '\\rightarrow' }
+    ];
+
+    function insertAtCursor(ta, text) {
+      const s = ta.selectionStart ?? ta.value.length;
+      const e = ta.selectionEnd ?? s;
+      ta.value = ta.value.slice(0, s) + text + ta.value.slice(e);
+      ta.focus();
+      const pos = s + text.length;
+      ta.setSelectionRange(pos, pos);
+    }
+
+    function parseLabels(str) {
+      return String(str || '').split(/[,，、\s]+/).map(s => s.trim()).filter(Boolean);
+    }
+
+    function buildMatrix(rows, cols, env) {
+      const lines = [];
+      for (let i = 1; i <= rows; i++) {
+        const cells = [];
+        for (let j = 1; j <= cols; j++) cells.push('a_{' + i + j + '}');
+        lines.push(cells.join(' & '));
+      }
+      return '\\begin{' + env + '} ' + lines.join(' \\\\ ') + ' \\end{' + env + '}';
+    }
+
+    function startEdit(node) {
+      if (editor) cancelEdit();
+      const ta = document.createElement('textarea');
+      const isFormula = node.shape === 'formula';
+      ta.className = 'node-editor' + (isFormula ? ' editor-formula' : '');
+      ta.value = node.text;
+      ta.style.left = node.x + 'px';
+      ta.style.top = node.y + 'px';
+      ta.style.width = Math.max(node.w, isFormula ? 220 : 90) + 'px';
+      ta.style.height = Math.max(node.h, isFormula ? 78 : 36) + 'px';
+      let bar = null, preview = null, panel = null, eh = null;
+      if (isFormula) {
+        bar = document.createElement('div');
+        bar.className = 'formula-bar';
+        bar.style.left = node.x + 'px';
+        bar.style.top = node.y + 'px';
+        bar.style.width = Math.min(460, Math.max(220, canvas.clientWidth - node.x - 12)) + 'px';
+        FORMULA_TOOLS.forEach(t => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = t.label;
+          b.addEventListener('mousedown', ev => ev.preventDefault());
+          b.addEventListener('click', () => {
+            insertAtCursor(ta, t.tex);
+            ta.dispatchEvent(new Event('input'));
+          });
+          bar.appendChild(b);
+        });
+
+        panel = document.createElement('div');
+        panel.className = 'matrix-panel';
+        panel.style.display = 'none';
+        const wrapLab = (txt, inp) => {
+          const l = document.createElement('label');
+          l.textContent = txt;
+          l.appendChild(inp);
+          return l;
+        };
+        const rowInp = document.createElement('input');
+        rowInp.type = 'number'; rowInp.min = 1; rowInp.max = 8; rowInp.value = 3;
+        const colInp = document.createElement('input');
+        colInp.type = 'number'; colInp.min = 1; colInp.max = 8; colInp.value = 3;
+        const rowLabInp = document.createElement('input');
+        rowLabInp.type = 'text'; rowLabInp.placeholder = '1,2,3 或 i,j,k';
+        rowLabInp.value = (node.rowLabels || []).join(',');
+        const colLabInp = document.createElement('input');
+        colLabInp.type = 'text'; colLabInp.placeholder = '1,2,3 或 a,b,c';
+        colLabInp.value = (node.colLabels || []).join(',');
+        const envSel = document.createElement('select');
+        [['bmatrix', '方括号'], ['pmatrix', '圆括号'], ['Bmatrix', '大括号'], ['vmatrix', '竖线']].forEach(o => {
+          const op = document.createElement('option');
+          op.value = o[0]; op.textContent = o[1];
+          envSel.appendChild(op);
+        });
+        const genBtn = document.createElement('button');
+        genBtn.type = 'button'; genBtn.textContent = '生成';
+        const syncLabels = () => {
+          node.rowLabels = parseLabels(rowLabInp.value);
+          node.colLabels = parseLabels(colLabInp.value);
+          renderPreview();
+        };
+        rowLabInp.addEventListener('input', syncLabels);
+        colLabInp.addEventListener('input', syncLabels);
+        panel.appendChild(wrapLab('行', rowInp));
+        panel.appendChild(wrapLab('列', colInp));
+        panel.appendChild(wrapLab('行号', rowLabInp));
+        panel.appendChild(wrapLab('列号', colLabInp));
+        panel.appendChild(envSel);
+        panel.appendChild(genBtn);
+        panel.addEventListener('mousedown', e => {
+          e.stopPropagation();
+          if (editor) editor.suppressBlur = true;
+        });
+        panel.addEventListener('mouseup', () => {
+          setTimeout(() => { if (editor) editor.suppressBlur = false; }, 200);
+        });
+        panel.addEventListener('dblclick', e => e.stopPropagation());
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button'; toggleBtn.textContent = '自定义矩阵';
+        toggleBtn.addEventListener('mousedown', ev => ev.preventDefault());
+        toggleBtn.addEventListener('click', () => {
+          panel.style.display = panel.style.display === 'none' ? 'flex' : 'none';
+          relayout();
+        });
+        bar.appendChild(toggleBtn);
+
+        nodeLayer.appendChild(bar);
+        panel.style.left = node.x + 'px';
+        panel.style.width = Math.max(node.w, 220) + 'px';
+        nodeLayer.appendChild(panel);
+
+        preview = document.createElement('div');
+        preview.className = 'formula-preview';
+        preview.style.left = node.x + 'px';
+        preview.style.width = Math.max(node.w, 220) + 'px';
+        nodeLayer.appendChild(preview);
+        const renderPreview = () => {
+          const tex = ta.value;
+          preview.innerHTML = '';
+          if (!tex.trim()) {
+            preview.className = 'formula-preview preview-empty';
+            preview.textContent = '预览公式';
+            return;
+          }
+          preview.className = 'formula-preview';
+          renderFormulaBox(preview, tex, (node.scale || 1) * 2, { rows: node.rowLabels, cols: node.colLabels });
+          const inner = preview.firstElementChild;
+          if (inner) preview.style.width = Math.max(220, inner.scrollWidth + 20) + 'px';
+        };
+        renderPreview();
+
+        const relayout = () => {
+          const barH = bar.offsetHeight;
+          panel.style.top = (node.y + barH + 4) + 'px';
+          const panelH = panel.style.display === 'none' ? 0 : panel.offsetHeight;
+          preview.style.top = (node.y + barH + 4 + panelH + 4) + 'px';
+          const prevH = preview.offsetHeight;
+          ta.style.top = (node.y + barH + 4 + panelH + 4 + prevH + 4) + 'px';
+          if (eh) {
+            eh.style.left = (node.x + preview.offsetWidth - 14) + 'px';
+            eh.style.top = (parseFloat(preview.style.top) + prevH - 14) + 'px';
+          }
+        };
+
+        genBtn.addEventListener('mousedown', ev => ev.preventDefault());
+        genBtn.addEventListener('click', () => {
+          const r = Math.min(8, Math.max(1, parseInt(rowInp.value, 10) || 1));
+          const c = Math.min(8, Math.max(1, parseInt(colInp.value, 10) || 1));
+          insertAtCursor(ta, buildMatrix(r, c, envSel.value));
+          ta.dispatchEvent(new Event('input'));
+        });
+
+        const initScale = node.scale || 1;
+        eh = document.createElement('div');
+        eh.className = 'resize-handle edit-resize';
+        nodeLayer.appendChild(eh);
+        eh.addEventListener('mousedown', ev => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          editor.suppressBlur = true;
+          const startScale = node.scale || 1;
+          const startX = ev.clientX;
+          const onMove = mv => {
+            const delta = mv.clientX - startX;
+            let sc = startScale * (1 + delta / 160);
+            sc = Math.min(3, Math.max(0.4, sc));
+            node.scale = sc;
+            renderPreview();
+            relayout();
+          };
+          const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+            ta.focus();
+            setTimeout(() => { if (editor) editor.suppressBlur = false; }, 200);
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', onUp);
+        });
+
+        relayout();
+        ta.addEventListener('input', renderPreview);
+      }
+      nodeLayer.appendChild(ta);
+      editor = {
+        node, ta, bar, preview, panel, eh,
+        initScale: (isFormula ? node.scale || 1 : 1),
+        suppressBlur: false,
+        origRow: JSON.stringify(node.rowLabels || []),
+        origCol: JSON.stringify(node.colLabels || [])
+      };
+
+      ta.focus();
+      ta.select();
+
+      ta.addEventListener('mousedown', e => e.stopPropagation());
+      ta.addEventListener('dblclick', e => e.stopPropagation());
+      ta.addEventListener('keydown', e => {
+        e.stopPropagation();
+        if (e.key === 'Escape') { cancelEdit(); }
+        // Enter 直接换行；失焦（点击别处）保存，Esc 取消
+      });
+      ta.addEventListener('blur', () => {
+        if (editor && editor.suppressBlur) return;
+        commitEdit();
+      });
+    }
+
+    let lastClickNode = null;
+    let lastClickTime = 0;
+
+    function openEditFromEvent(e) {
+      if (readonly) return;
+      const nodeEl = e.target.closest('.node');
+      if (!nodeEl) return;
+      const node = nodes.find(n => n.id === nodeEl.dataset.id);
+      if (node) startEdit(node);
+    }
+
+    // 兼容浏览器原生 dblclick
+    nodeLayer.addEventListener('dblclick', openEditFromEvent);
+
+    // 自行识别双击（选中 render 重建 DOM 后，浏览器可能合不出 dblclick）
+    nodeLayer.addEventListener('click', e => {
+      if (readonly) return;
+      const nodeEl = e.target.closest('.node');
+      if (!nodeEl) return;
+      const id = nodeEl.dataset.id;
+      const now = Date.now();
+      if (lastClickNode === id && now - lastClickTime < 350) {
+        const node = nodes.find(n => n.id === id);
+        if (node) startEdit(node);
+        lastClickNode = null;
+      } else {
+        lastClickNode = id;
+        lastClickTime = now;
+      }
+    });
+
+    /* ---------------- 删除 ---------------- */
+
+    function deleteSelected() {
+      if (readonly) return;
+      if (selectedNodeIds.size) {
+        const victimIds = new Set(selectedNodeIds);
+        edges = edges.filter(ed => !victimIds.has(ed.source) && !victimIds.has(ed.target));
+        nodes = nodes.filter(n => !victimIds.has(n.id));
+        selectedNodeIds.clear();
+      } else if (selected && selected.kind === 'edge') {
+        edges = edges.filter(ed => ed.id !== selected.id);
+        selected = null;
+      }
+      render();
+      pushHistory();
+    }
+
+    function copySelected() {
+      if (!selectedNodeIds.size) return;
+      const ids = new Set(selectedNodeIds);
+      const copyNodes = nodes.filter(n => ids.has(n.id)).map(n => ({ ...n }));
+      const copyEdges = edges.filter(e => ids.has(e.source) && ids.has(e.target)).map(e => ({ ...e }));
+      clipboard = { nodes: copyNodes, edges: copyEdges };
+    }
+
+    function pasteClipboard() {
+      if (readonly || !clipboard) return;
+      let srcNodes, srcEdges;
+      if (Array.isArray(clipboard.nodes)) {
+        srcNodes = clipboard.nodes;
+        srcEdges = clipboard.edges || [];
+      } else {
+        srcNodes = [clipboard];
+        srcEdges = [];
+      }
+      if (!srcNodes.length) return;
+      const idMap = {};
+      const newIds = [];
+      srcNodes.forEach(s => {
+        const nn = {
+          ...s,
+          id: nextId('node'),
+          x: Math.max(0, s.x + GRID),
+          y: Math.max(0, s.y + GRID)
+        };
+        delete nn.attach;
+        idMap[s.id] = nn.id;
+        nodes.push(nn);
+        newIds.push(nn.id);
+      });
+      srcEdges.forEach(se => {
+        if (idMap[se.source] && idMap[se.target]) {
+          edges.push({ ...se, id: nextId('edge'), source: idMap[se.source], target: idMap[se.target] });
+        }
+      });
+      selectedNodeIds = new Set(newIds);
+      selected = null;
+      render();
+      pushHistory();
+    }
+
+    function getSelectedNode() {
+      if (!selectedNodeIds.size) return null;
+      const first = [...selectedNodeIds][0];
+      return nodes.find(x => x.id === first) || null;
+    }
+
+    function nudgeSelected(dx, dy) {
+      if (readonly || !selectedNodeIds.size) return;
+      nodes.forEach(n => {
+        if (selectedNodeIds.has(n.id)) {
+          n.x = Math.max(0, n.x + dx);
+          n.y = Math.max(0, n.y + dy);
+        }
+      });
+      render();
+      pushHistory();
+    }
+
+    window.addEventListener('keydown', e => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && (e.key === 'a' || e.key === 'A')) { selectedNodeIds = new Set(nodes.map(n => n.id)); selected = null; updateSelectionDom(); e.preventDefault(); return; }
+      if (mod && (e.key === 'c' || e.key === 'C')) { copySelected(); return; }
+      if (mod && (e.key === 'v' || e.key === 'V')) { pasteClipboard(); return; }
+      if (e.key === 'Delete' || e.key === 'Backspace') { deleteSelected(); return; }
+      if (e.key === 'Enter') { const n = getSelectedNode(); if (n) { e.preventDefault(); startEdit(n); } return; }
+      const step = e.shiftKey ? 10 : 1;
+      const dirs = { ArrowUp: [0, -step], ArrowDown: [0, step], ArrowLeft: [-step, 0], ArrowRight: [step, 0] };
+      if (dirs[e.key]) { e.preventDefault(); nudgeSelected(dirs[e.key][0], dirs[e.key][1]); }
+    });
+
+    /* ---------------- 工具栏 ---------------- */
+
+    function getSelectedEdge() {
+      if (!selected || selected.kind !== 'edge') return null;
+      return edges.find(e => e.id === selected.id) || null;
+    }
+
+    function refreshSegActive() {
+      const edge = getSelectedEdge();
+      document.querySelectorAll('.seg-btn[data-arrow]').forEach(b => {
+        b.classList.toggle('active', !!edge && b.dataset.arrow === (edge.arrow || 'single'));
+      });
+      document.querySelectorAll('.seg-btn[data-dash]').forEach(b => {
+        b.classList.toggle('active', !!edge && b.dataset.dash === (edge.dash || 'solid'));
+      });
+      document.querySelectorAll('.seg-btn[data-path]').forEach(b => {
+        b.classList.toggle('active', !!edge && b.dataset.path === (edge.path || 'ortho'));
+      });
+    }
+
+    document.querySelectorAll('.seg-btn[data-arrow]').forEach(b => {
+      b.addEventListener('click', () => {
+        const edge = getSelectedEdge();
+        if (!edge) return;
+        edge.arrow = b.dataset.arrow;
+        render();
+        pushHistory();
+        refreshSegActive();
+      });
+    });
+
+    document.querySelectorAll('.seg-btn[data-dash]').forEach(b => {
+      b.addEventListener('click', () => {
+        const edge = getSelectedEdge();
+        if (!edge) return;
+        edge.dash = b.dataset.dash;
+        render();
+        pushHistory();
+        refreshSegActive();
+      });
+    });
+
+    document.querySelectorAll('.seg-btn[data-path]').forEach(b => {
+      b.addEventListener('click', () => {
+        const edge = getSelectedEdge();
+        if (!edge) return;
+        edge.path = b.dataset.path;
+        render();
+        pushHistory();
+        refreshSegActive();
+      });
+    });
+
+    document.getElementById('btnUndo').addEventListener('click', undo);
+    document.getElementById('btnRedo').addEventListener('click', redo);
+    document.getElementById('btnEdit').addEventListener('click', () => {
+      const n = getSelectedNode();
+      if (n) startEdit(n);
+    });
+
+    document.getElementById('btnClear').addEventListener('click', () => {
+      if (readonly) return;
+      if (!confirm('确定清空画布？')) return;
+      nodes = [];
+      edges = [];
+      selected = null;
+      selectedNodeIds.clear();
+      render();
+      pushHistory();
+    });
+
+    const chkGrid = document.getElementById('chkGrid');
+    chkGrid.addEventListener('change', () => canvas.classList.toggle('no-grid', !chkGrid.checked));
+
+    /* ---------------- 对外接口 ---------------- */
+
+    function setReadonly(val) {
+      readonly = !!val;
+      document.body.classList.toggle('readonly', readonly);
+      selected = null;
+      render();
+    }
+
+    window.drawProto = {
+      getData: () => JSON.parse(serialize()),
+      setData: json => {
+        const data = typeof json === 'string' ? JSON.parse(json) : json;
+        nodes = data.nodes || [];
+        edges = normalizeEdges(data.edges);
+        selected = null;
+        selectedNodeIds.clear();
+        render();
+        pushHistory();
+      },
+      setReadonly: setReadonly,
+      clear: () => { nodes = []; edges = []; selected = null; render(); pushHistory(); }
+    };
+
+    // 初始化历史
+    pushHistory();
+    render();
+  })();
+  </script>
+</body>
+</html>
