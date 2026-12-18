@@ -661,6 +661,16 @@ namespace ExamSystem.Client
                     };
                     btnFormula.Click += BtnFormula_Click;
                     toolRow.Children.Add(btnFormula);
+                    var btnDraw = new Button
+                    {
+                        Content = "流程图/结构图（绘图工具）",
+                        Style = (Style)Application.Current.Resources["GhostButton"],
+                        Padding = new Thickness(12, 0, 12, 0),
+                        Margin = new Thickness(8, 0, 0, 0),
+                        Tag = qid
+                    };
+                    btnDraw.Click += BtnDrawTool_Click;
+                    toolRow.Children.Add(btnDraw);
 
                     var imgTip = new TextBlock
                     {
@@ -2103,6 +2113,29 @@ namespace ExamSystem.Client
             }
         }
 
+        // ==================== 绘图/结构图工具（打开本地 HTML 原型） ====================
+
+        private void BtnDrawTool_Click(object sender, RoutedEventArgs e)
+        {
+            if (_uiLocked) return;
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string html = Path.Combine(Path.Combine(baseDir, "drawtool"), "index.html");
+                if (!File.Exists(html))
+                {
+                    MessageBox.Show("绘图工具文件缺失：drawtool\\index.html", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                Process.Start(new ProcessStartInfo { FileName = html, UseShellExecute = true });
+                MessageBox.Show("已在浏览器打开绘图工具。画好后截图（Win+Shift+S），回到本题按 Ctrl+V 粘贴，或用「插入图片」。",
+                    "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("打开绘图工具失败：" + ex.Message, "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
         // ==================== 附件 ====================
 
         private async void BtnImage_Click(object sender, RoutedEventArgs e)
