@@ -30,6 +30,8 @@
     <Compile Include="AnswerDigest.cs" />
     <Compile Include="Xls.cs" />
     <Compile Include="Xlsx.cs" />
+    <Compile Include="CheatCatalog.cs" />
+    <Compile Include="Win7Compat.cs" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="System" />

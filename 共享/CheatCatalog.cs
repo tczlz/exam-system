@@ -89,7 +89,7 @@ namespace ExamSystem.Common
         /// <summary>把中文行为类型映射为稳定键名；未纳入目录的类型返回 null。</summary>
         public static string KeyForType(string type)
         {
-            if (string.IsNullOrWhiteSpace(type)) return null;
+            if (ExamSystem.Common.TextCompat.IsBlank(type)) return null;
             switch (type.Trim())
             {
                 case "打开浏览器": return Browser;
@@ -112,7 +112,7 @@ namespace ExamSystem.Common
         /// <summary>数据库中的 CSV 选项转成键列表；null/空表示旧考试，默认全选。</summary>
         public static string[] KeysFromCsv(string csv)
         {
-            if (string.IsNullOrWhiteSpace(csv)) return AllKeys;
+            if (ExamSystem.Common.TextCompat.IsBlank(csv)) return AllKeys;
             if (csv.Trim() == None) return new string[0];
             var list = new List<string>();
             foreach (var raw in csv.Split(','))

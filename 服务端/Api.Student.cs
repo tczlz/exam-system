@@ -19,8 +19,8 @@ namespace ExamSystem.Server
 
         public static void StudentTemplate(HttpListenerContext ctx)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "www", "template", StudentTemplateName);
-            if (!File.Exists(path)) path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "template", StudentTemplateName);
+            var path = ExamSystem.Common.PathCompat.Combine(AppDomain.CurrentDomain.BaseDirectory, "www", "template", StudentTemplateName);
+            if (!File.Exists(path)) path = ExamSystem.Common.PathCompat.Combine(AppDomain.CurrentDomain.BaseDirectory, "template", StudentTemplateName);
             if (!File.Exists(path)) { Fail(ctx, "服务端缺少考生信息导入模板文件"); return; }
             var bytes = File.ReadAllBytes(path);
             ctx.Response.StatusCode = 200;
@@ -452,8 +452,7 @@ namespace ExamSystem.Server
             catch (Exception ex)
             {
                 Db.Log("考生名单 Base64 解码失败，长度=" + (b64 ?? "").Length + "，原因=" + ex.Message);
-                Fail(ctx, "文件内容不是合法的 Base64 数据");
-                return;
+                Fail(ctx, "文件内容不是合法的 Base64 数据"); return;
             }
             if (bytes.Length < 512) { Fail(ctx, "文件为空或已损坏"); return; }
 
@@ -583,8 +582,8 @@ namespace ExamSystem.Server
                 }
             }
 
-            Db.Log("考生名册导入 文件=" + name + " 新增=" + added + " 更新=" + updated
-                + " 失败=" + failed + " 新建班级=" + createdClasses);
+            Db.Log("考生名册导入 文件=" + name + " 新建班级=" + createdClasses
+                + " 新增=" + added + " 更新=" + updated + " 失败=" + failed);
             Ok(ctx, new Dictionary<string, object>
             {
                 { "total", rows.Count }, { "added", added }, { "updated", updated }, { "failed", failed },

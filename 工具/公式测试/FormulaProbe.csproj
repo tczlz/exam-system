@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <LangVersion>7.3</LangVersion>
+    <AssemblyName>FormulaProbe</AssemblyName>
+    <RootNamespace>FormulaProbe</RootNamespace>
+    <Version>3.1.0.0</Version>
+    <FileVersion>3.1.0.0</FileVersion>
+    <Product>考试系统</Product>
+    <Description>公式渲染引擎回归测试工具</Description>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\客户端\FormulaEngine.cs" Link="Client\FormulaEngine.cs" />
+  </ItemGroup>
+
+</Project>

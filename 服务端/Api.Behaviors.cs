@@ -156,10 +156,10 @@ namespace ExamSystem.Server
 
         private static bool ScreenshotExists(string relativePath)
         {
-            if (string.IsNullOrWhiteSpace(relativePath)) return false;
+            if (ExamSystem.Common.TextCompat.IsBlank(relativePath)) return false;
             try
             {
-                var full = Path.GetFullPath(Path.Combine(Cfg.DataRoot, relativePath.Replace('/', '\\')));
+                var full = Path.GetFullPath(ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, relativePath.Replace('/', '\\')));
                 var root = Path.GetFullPath(Cfg.DataRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 return full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(full);
             }
@@ -178,17 +178,17 @@ namespace ExamSystem.Server
                 var shotRows = Db.Query("SELECT FilePath FROM BehaviorShots WHERE BehaviorId=@p0 AND Seq=@p1", id, seq);
                 if (shotRows.Count > 0) rel = Db.Val<string>(shotRows[0], "FilePath");
             }
-            if (string.IsNullOrWhiteSpace(rel))
+            if (ExamSystem.Common.TextCompat.IsBlank(rel))
             {
                 var rows = Db.Query("SELECT FilePath FROM Behaviors WHERE Id=@p0", id);
                 if (rows.Count == 0) { WriteImageError(ctx, "截图记录不存在", 404); return; }
                 rel = Db.Val<string>(rows[0], "FilePath");
             }
-            if (string.IsNullOrWhiteSpace(rel)) { WriteImageError(ctx, "该异常没有留存截图", 404); return; }
+            if (ExamSystem.Common.TextCompat.IsBlank(rel)) { WriteImageError(ctx, "该异常没有留存截图", 404); return; }
 
             try
             {
-                var full = Path.GetFullPath(Path.Combine(Cfg.DataRoot, rel.Replace('/', '\\')));
+                var full = Path.GetFullPath(ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, rel.Replace('/', '\\')));
                 var root = Path.GetFullPath(Cfg.DataRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
                 {
@@ -260,6 +260,6 @@ namespace ExamSystem.Server
             ctx.Response.Close();
         }
 
-        private static string Bh(string value) => WebUtility.HtmlEncode(value ?? "");
+        private static string Bh(string value) => ExamSystem.Common.WebCompat.HtmlEncode(value ?? "");
     }
 }

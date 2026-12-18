@@ -17,8 +17,8 @@ namespace ExamSystem.Server
 
         public static void QTemplate(HttpListenerContext ctx)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "www", "template", TemplateFileName);
-            if (!File.Exists(path)) path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "template", TemplateFileName);
+            var path = ExamSystem.Common.PathCompat.Combine(AppDomain.CurrentDomain.BaseDirectory, "www", "template", TemplateFileName);
+            if (!File.Exists(path)) path = ExamSystem.Common.PathCompat.Combine(AppDomain.CurrentDomain.BaseDirectory, "template", TemplateFileName);
             if (!File.Exists(path)) { Fail(ctx, "服务端缺少题库导入模板文件"); return; }
             var bytes = File.ReadAllBytes(path);
             ctx.Response.StatusCode = 200;

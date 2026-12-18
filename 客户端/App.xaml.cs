@@ -25,6 +25,12 @@ namespace ExamSystem.Client
             };
             DispatcherUnhandledException += (s, ex) =>
             {
+                try
+                {
+                    string lp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "examclient_err.txt");
+                    System.IO.File.AppendAllText(lp, DateTime.Now.ToString("HH:mm:ss.fff") + " " + ex.Exception.ToString() + "\r\n\r\n");
+                }
+                catch { }
                 MessageBox.Show("操作失败：" + ex.Exception.Message, "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
                 ex.Handled = true;
             };

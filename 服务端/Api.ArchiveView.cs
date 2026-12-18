@@ -181,7 +181,8 @@ namespace ExamSystem.Server
             {
                 { "name", packaged != null ? (name.Length > 0 ? name : path) : Path.GetFileName(file) },
                 { "size", packaged != null ? packaged.Length : new FileInfo(file).Length },
-                { "content", packaged != null ? Encoding.UTF8.GetString(packaged) : File.ReadAllText(file) }
+                { "content", packaged != null ? Encoding.UTF8.GetString(packaged) : File.ReadAllText(file) },
+                { "html", packaged != null && LooksHtml(packaged) }
             });
         }
 
@@ -265,6 +266,14 @@ namespace ExamSystem.Server
                     if (ArchiveStorage.HasPackage(dir)) bytes = ArchiveStorage.ReadEntry(ArchiveStorage.PackagePath(dir), name);
                 }
                 if (bytes == null) file = SafeAnswerFile(dir, name);
+                // 归档包内条目用数字命名，下载时换成看得懂的文件名
+                if (bytes != null)
+                {
+                    if (name == "1") fileName = "答卷.html";
+                    else if (name == "2") fileName = "题目快照.txt";
+                    else if (name == "3") fileName = "作答时间线.txt";
+                    else if (name == "4") fileName = "归档摘要.txt";
+                }
             }
             else if (sessionId > 0 && kind.Length > 0 && path.Length > 0)
             {
@@ -289,7 +298,12 @@ namespace ExamSystem.Server
             }
 
             ctx.Response.StatusCode = 200;
-            ctx.Response.ContentType = ArchiveStorage.LooksText(bytes) ? "text/plain; charset=utf-8" : MimeOf(fileName);
+            bool html = LooksHtml(bytes);
+            if (html && !fileName.EndsWith(".html", StringComparison.OrdinalIgnoreCase)) fileName += ".html";
+            // 第 2 版归档（断联补录后重归档）导出的文件加 -v2 后缀
+            fileName = WithVersionTag(fileName, ArchiveVersionTag((dir ?? "") + "\\" + path));
+            ctx.Response.ContentType = html ? "text/html; charset=utf-8"
+                : (ArchiveStorage.LooksText(bytes) ? "text/plain; charset=utf-8" : MimeOf(fileName));
             ctx.Response.Headers["Content-Disposition"] =
                 "attachment; filename=\"archive.bin\"; filename*=UTF-8''" + Uri.EscapeDataString(fileName);
             ctx.Response.Headers["Cache-Control"] = "no-store";
@@ -433,19 +447,36 @@ namespace ExamSystem.Server
             foreach (var f in files)
             {
                 var name = Convert.ToString(f["Name"]);
-                if (name == "1") f["Label"] = "答卷";
+                if (name == "1") f["Label"] = "答卷（含作答图片）";
                 else if (name == "2") f["Label"] = "题目快照";
                 else if (name == "3") f["Label"] = "作答时间线";
                 else if (name == "4") f["Label"] = "归档摘要";
             }
         }
 
+        /// <summary>归档属于第 2 版及以上时，导出的文件名带 -v2 后缀，避免与第 1 版混淆。</summary>
+        private static string ArchiveVersionTag(string archivePath)
+        {
+            if (string.IsNullOrEmpty(archivePath)) return "";
+            var s = archivePath.Replace('/', '\\');
+            return s.IndexOf("\\v2\\", StringComparison.OrdinalIgnoreCase) >= 0 ? "-v2" : "";
+        }
+
+        private static string WithVersionTag(string fileName, string tag)
+        {
+            if (string.IsNullOrEmpty(tag) || string.IsNullOrEmpty(fileName)) return fileName;
+            if (fileName.IndexOf(tag, StringComparison.OrdinalIgnoreCase) >= 0) return fileName;
+            var ext = Path.GetExtension(fileName);
+            if (string.IsNullOrEmpty(ext)) return fileName + tag;
+            return fileName.Substring(0, fileName.Length - ext.Length) + tag + ext;
+        }
+
         private static string SafeAnswerFile(string dir, string name)
         {
             if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(name)) return null;
             if (Path.GetFileName(name) != name) return null;
-            var full = Path.GetFullPath(Path.Combine(dir, name));
-            var root = Path.GetFullPath(Path.Combine(Cfg.DataRoot, "答案归档"));
+            var full = Path.GetFullPath(ExamSystem.Common.PathCompat.Combine(dir, name));
+            var root = Path.GetFullPath(ExamSystem.Common.PathCompat.Combine(Cfg.DataRoot, "答案归档"));
             if (!UnderRoot(full, root)) return null;
             return File.Exists(full) ? full : null;
         }
@@ -454,7 +485,7 @@ namespace ExamSystem.Server
         {
             if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(rel)) return null;
             if (Path.IsPathRooted(rel) || rel.Contains("..")) return null;
-            var full = Path.GetFullPath(Path.Combine(dir, rel));
+            var full = Path.GetFullPath(ExamSystem.Common.PathCompat.Combine(dir, rel));
             if (!UnderRoot(full, Path.GetFullPath(dir))) return null;
             return File.Exists(full) ? full : null;
         }
@@ -463,6 +494,15 @@ namespace ExamSystem.Server
         {
             var r = Path.GetFullPath(root).TrimEnd('\\') + Path.DirectorySeparatorChar;
             return full.StartsWith(r, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>归档答卷等自包含 HTML：用于回看页按网页渲染，而不是当纯文本显示。</summary>
+        private static bool LooksHtml(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length < 15) return false;
+            var head = Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 64)).TrimStart('\uFEFF', ' ', '\r', '\n', '\t');
+            return head.StartsWith("<!doctype html", StringComparison.OrdinalIgnoreCase)
+                || head.StartsWith("<html", StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool IsPreviewText(string name)

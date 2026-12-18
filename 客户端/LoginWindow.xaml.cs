@@ -114,7 +114,7 @@ namespace ExamSystem.Client
                 UpdateLayout();
                 await Task.Delay(120);
                 var initialShot = await Task.Run(() => Guard.CaptureBase64("初始登录", api.StudentName, stu));
-                if (!string.IsNullOrWhiteSpace(initialShot))
+                if (!ExamSystem.Common.TextCompat.IsBlank(initialShot))
                 {
                     var initialLocal = SaveLoginShot(initialShot, "初始登录", 1);
                     for (int i = 0; i < 3; i++)
@@ -136,7 +136,7 @@ namespace ExamSystem.Client
                     {
                         if (i > 1) await Task.Delay(400);
                         var b64 = await Task.Run(() => Guard.CaptureBase64("登录异常", api.StudentName, stu));
-                        if (string.IsNullOrWhiteSpace(b64)) continue;
+                        if (ExamSystem.Common.TextCompat.IsBlank(b64)) continue;
                         anomalyShots.Add(new Dictionary<string, object>
                         {
                             { "base64", b64 },
@@ -177,10 +177,10 @@ namespace ExamSystem.Client
         {
             try
             {
-                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                var dir = ExamSystem.Common.PathCompat.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "ExamSystem", "登录截图", DateTime.Now.ToString("yyyyMMdd"), kind);
                 Directory.CreateDirectory(dir);
-                var file = Path.Combine(dir, DateTime.Now.ToString("HHmmssfff") + "_" + seq + ".png");
+                var file = ExamSystem.Common.PathCompat.Combine(dir, DateTime.Now.ToString("HHmmssfff") + "_" + seq + ".png");
                 File.WriteAllBytes(file, Convert.FromBase64String(base64));
                 return file;
             }
